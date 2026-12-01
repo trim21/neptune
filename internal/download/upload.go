@@ -291,6 +291,7 @@ func (d *Download) backgroundReqHandler() {
 							p.RestorePeerRequest(remaining)
 						}
 						queueFull = true
+						d.uploadBacklog.Store(true)
 						return false
 					}
 					dispatched++
@@ -312,26 +313,54 @@ func (d *Download) signalUploadScheduler() {
 	}
 }
 
+// onPeerRequest dispatches a newly queued peer request directly, without a
+// scheduler sweep. When the download is inactive or the peer is choked the
+// request stays queued for the background sweep instead.
+func (d *Download) onPeerRequest(p Peer) {
+	if !d.IsActive() || p.Closed() || p.IsOurChoking() {
+		d.signalUploadScheduler()
+		return
+	}
+
+	for _, req := range p.ClaimPeerRequests(1) {
+		if !d.dispatchUpload(uploadReq{peer: p, req: req}) {
+			p.RestorePeerRequest(req)
+			d.uploadBacklog.Store(true)
+		}
+	}
+}
+
 func (d *Download) processUpload(peer Peer, req proto.ChunkRequest) {
-	defer d.signalUploadScheduler()
+	// A successful upload does not wake the scheduler: new peer requests are
+	// dispatched directly on arrival. A restored request only marks a backlog
+	// so the next completion (which frees pool capacity, and after a pause
+	// means the download is active again) triggers one retry sweep.
+	restored := false
+	defer func() {
+		if restored {
+			d.uploadBacklog.Store(true)
+		} else if d.uploadBacklog.CompareAndSwap(true, false) {
+			d.signalUploadScheduler()
+		}
+	}()
 
 	if d.ctx.Err() != nil || peer.Closed() {
 		peer.CancelPeerRequest(req)
 		return
 	}
 	if !d.IsActive() {
-		peer.RestorePeerRequest(req)
+		restored = peer.RestorePeerRequest(req)
 		return
 	}
 
 	// Wait before allocating or reading block data so throttled workers retain
 	// only request metadata, not one buffer per upload slot.
 	if err := d.session.UploadLimiter.Wait(d.ctx, int(req.Length)); err != nil {
-		peer.RestorePeerRequest(req)
+		restored = peer.RestorePeerRequest(req)
 		return
 	}
 	if err := d.uploadLimiter.Wait(d.ctx, int(req.Length)); err != nil {
-		peer.RestorePeerRequest(req)
+		restored = peer.RestorePeerRequest(req)
 		return
 	}
 
@@ -342,7 +371,7 @@ func (d *Download) processUpload(peer Peer, req proto.ChunkRequest) {
 	if err := d.readPieceRangeCtx(d.ctx, req, res.Data); err != nil {
 		proto.PiecePool.Put(res)
 		if err == errUploadPaused || err == context.Canceled {
-			peer.RestorePeerRequest(req)
+			restored = peer.RestorePeerRequest(req)
 			return
 		}
 		peer.CancelPeerRequest(req)
