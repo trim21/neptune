@@ -53,3 +53,62 @@ func TestBackgroundReqHandlerDoesNotQueueClaimedRequestAgain(t *testing.T) {
 		t.Fatal("backgroundReqHandler did not exit")
 	}
 }
+
+func TestOnPeerRequestDispatchesWithoutSweep(t *testing.T) {
+	d := newTestDownload(t, 1, 1, piece_store.NewMemStore)
+	d.session.UploadQ = make(chan func(), 8)
+
+	p := newMockPeer()
+	p.dl = d
+
+	req := proto.ChunkRequest{PieceIndex: 0, Begin: 0, Length: defaultBlockSize}
+	require.True(t, p.AddPeerRequest(req))
+
+	d.onPeerRequest(p)
+
+	// The request was claimed and enqueued directly, without a scheduler wake.
+	require.Len(t, d.session.UploadQ, 1)
+	require.Empty(t, d.scheduleResponseSignal)
+
+	// The queued task owns the request; another wake must not re-enqueue it.
+	d.onPeerRequest(p)
+	require.Len(t, d.session.UploadQ, 1)
+}
+
+func TestOnPeerRequestQueueFullRestoresAndMarksBacklog(t *testing.T) {
+	d := newTestDownload(t, 1, 1, piece_store.NewMemStore)
+	// Unbuffered queue: Enqueue always fails.
+	d.session.UploadQ = make(chan func())
+
+	p := newMockPeer()
+	p.dl = d
+
+	req := proto.ChunkRequest{PieceIndex: 0, Begin: 0, Length: defaultBlockSize}
+	require.True(t, p.AddPeerRequest(req))
+
+	d.onPeerRequest(p)
+
+	require.True(t, d.uploadBacklog.Load())
+	// The request is back to pending and claimable again.
+	require.Len(t, p.ClaimPeerRequests(1), 1)
+}
+
+func TestProcessUploadWhilePausedRestoresAndMarksBacklog(t *testing.T) {
+	d := newTestDownload(t, 1, 1, piece_store.NewMemStore)
+	d.session.UploadQ = make(chan func(), 8)
+
+	p := newMockPeer()
+	p.dl = d
+
+	req := proto.ChunkRequest{PieceIndex: 0, Begin: 0, Length: defaultBlockSize}
+	require.True(t, p.AddPeerRequest(req))
+	require.Len(t, p.ClaimPeerRequests(1), 1)
+
+	d.state.Store(uint32(Stopped))
+	d.processUpload(p, req)
+
+	require.True(t, d.uploadBacklog.Load())
+	// The request is back to pending and claimable again.
+	require.Len(t, p.ClaimPeerRequests(1), 1)
+	require.Empty(t, d.scheduleResponseSignal)
+}

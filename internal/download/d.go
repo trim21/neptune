@@ -249,6 +249,7 @@ type Download struct {
 	unchokeCycleOffset int
 	queueWeight        atomic.Int64
 	completedOnce      atomic.Bool
+	uploadBacklog      atomic.Bool // upload requests restored after a full pool queue, waiting for a retry sweep
 	moveCancelMu       sync.RWMutex
 	transitionMu       sync.Mutex
 	corruptedPiecesMu  sync.Mutex

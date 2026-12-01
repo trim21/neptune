@@ -917,7 +917,7 @@ func (p *peerImpl) start(skipHandshake bool) {
 			}
 
 			if p.AddPeerRequest(event.Req) {
-				p.d.scheduleResponseSignal <- empty.Empty{}
+				p.d.onPeerRequest(p)
 			} else if p.fastExtension {
 				go p.sendEventX(Event{Req: event.Req, Event: proto.Reject})
 			}
