@@ -70,6 +70,34 @@ func TestLockFreeBitmap_SetOperations(t *testing.T) {
 	}
 }
 
+func TestLockFreeBitmap_AnySet(t *testing.T) {
+	if NewLockFreeBitmap(0).AnySet() {
+		t.Fatal("zero-size bitmap should report no set bits")
+	}
+
+	b := NewLockFreeBitmap(130)
+	if b.AnySet() {
+		t.Fatal("new bitmap should report no set bits")
+	}
+
+	b.Set(129)
+	if !b.AnySet() {
+		t.Fatal("AnySet should report bit 129")
+	}
+
+	b.Unset(129)
+	if b.AnySet() {
+		t.Fatal("AnySet should be false after Unset")
+	}
+
+	// A padding bit in the last word is past the bitmap size and must not
+	// count, matching Count.
+	b.Set(191)
+	if b.AnySet() {
+		t.Fatal("bits beyond size must not count")
+	}
+}
+
 func TestLockFreeBitmap_Concurrent(t *testing.T) {
 	b := NewLockFreeBitmap(1024)
 	var wg sync.WaitGroup

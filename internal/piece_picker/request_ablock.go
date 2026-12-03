@@ -19,7 +19,7 @@ func (pp *PiecePicker) PickAndClaim(reuse []BlockClaim, req PickRequest) []Block
 	pp.mu.Lock()
 	defer pp.mu.Unlock()
 
-	if pp.missingBm.Count() == 0 {
+	if !pp.missingBm.AnySet() {
 		return reuse
 	}
 

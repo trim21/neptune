@@ -85,6 +85,25 @@ func (b *LockFreeBitmap) Count() int {
 	return n
 }
 
+// AnySet reports whether at least one bit is set. Unlike Count, it stops at
+// the first non-zero word.
+func (b *LockFreeBitmap) AnySet() bool {
+	if len(b.words) == 0 {
+		return false
+	}
+	last := len(b.words) - 1
+	for i := range b.words[:last] {
+		if b.words[i].Load() != 0 {
+			return true
+		}
+	}
+	word := b.words[last].Load()
+	if remainder := b.size % 64; remainder != 0 {
+		word &= ^uint64(0) >> (64 - remainder)
+	}
+	return word != 0
+}
+
 // OR adds every bit set in other. Reads of b may observe the update one word
 // at a time, which is sufficient for availability tracking.
 func (b *LockFreeBitmap) OR(other *Bitmap) {
