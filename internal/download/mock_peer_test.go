@@ -39,7 +39,7 @@ type mockPeer struct {
 	suspectPieces          *bm.Bitmap
 	blockedPieceTimestamps map[uint32]time.Time
 	lastUnchokeAt          *atomic.Int64
-	peerRequests           map[proto.ChunkRequest]uploadRequestState
+	peerRequests           peerRequestQueue
 	responseFunc           func(res *proto.ChunkResponse) bool
 	resChan                chan chunkSubmit
 	dl                     *Download
@@ -60,7 +60,6 @@ type mockPeer struct {
 	peerID                 uint64
 	sendBlockCalled        int
 	reqMu                  sync.Mutex
-	uploadRequestMu        sync.Mutex
 	mu                     sync.Mutex
 	queueLimit             uint32
 	desiredSize            int32
@@ -101,7 +100,6 @@ func newMockPeer() *mockPeer {
 		uploadRate:             *flowrate.New(time.Second, time.Second),
 		desiredSize:            4,
 		queueLimit:             2000,
-		peerRequests:           make(map[proto.ChunkRequest]uploadRequestState),
 		enqueuedBlocks:         make([]PieceBlock, 0),
 		requestsSent:           make([]proto.ChunkRequest, 0),
 		inQueueMap:             make(map[proto.ChunkRequest]bool),
@@ -316,65 +314,21 @@ func (m *mockPeer) requestABlock() {
 
 // ── Peer requests (upload side) ─────────────────────────────────────
 
-func (m *mockPeer) PeerRequestCount() int {
-	m.uploadRequestMu.Lock()
-	defer m.uploadRequestMu.Unlock()
-	return len(m.peerRequests)
-}
-func (m *mockPeer) AddPeerRequest(req proto.ChunkRequest) bool {
-	m.uploadRequestMu.Lock()
-	defer m.uploadRequestMu.Unlock()
-	if len(m.peerRequests) >= maxRequestQueue {
-		return false
-	}
-	if _, ok := m.peerRequests[req]; ok {
-		return false
-	}
-	m.peerRequests[req] = uploadRequestPending
-	return true
+func (m *mockPeer) PeerRequestCount() int                      { return m.peerRequests.count() }
+func (m *mockPeer) AddPeerRequest(req proto.ChunkRequest) bool { return m.peerRequests.add(req) }
+func (m *mockPeer) ClaimPeerRequest() (proto.ChunkRequest, bool) {
+	return m.peerRequests.claim()
 }
 func (m *mockPeer) ClaimPeerRequests(limit int) []proto.ChunkRequest {
-	if limit <= 0 {
-		return nil
-	}
-	m.uploadRequestMu.Lock()
-	defer m.uploadRequestMu.Unlock()
-	requests := make([]proto.ChunkRequest, 0, min(limit, len(m.peerRequests)))
-	for req, state := range m.peerRequests {
-		if state != uploadRequestPending {
-			continue
-		}
-		m.peerRequests[req] = uploadRequestClaimed
-		requests = append(requests, req)
-		if len(requests) == limit {
-			break
-		}
-	}
-	return requests
+	return m.peerRequests.claimN(limit)
 }
 func (m *mockPeer) RestorePeerRequest(req proto.ChunkRequest) bool {
-	m.uploadRequestMu.Lock()
-	defer m.uploadRequestMu.Unlock()
-	if m.peerRequests[req] != uploadRequestClaimed {
-		return false
-	}
-	m.peerRequests[req] = uploadRequestPending
-	return true
+	return m.peerRequests.restore(req)
 }
-func (m *mockPeer) CancelPeerRequest(req proto.ChunkRequest) {
-	m.uploadRequestMu.Lock()
-	delete(m.peerRequests, req)
-	m.uploadRequestMu.Unlock()
-}
+func (m *mockPeer) CancelPeerRequest(req proto.ChunkRequest) { m.peerRequests.cancel(req) }
 func (m *mockPeer) Response(res *proto.ChunkResponse) bool {
 	defer proto.PiecePool.Put(res)
-	m.uploadRequestMu.Lock()
-	state, ok := m.peerRequests[res.Request()]
-	if ok && state == uploadRequestClaimed {
-		delete(m.peerRequests, res.Request())
-	}
-	m.uploadRequestMu.Unlock()
-	if !ok || state != uploadRequestClaimed {
+	if !m.peerRequests.complete(res.Request()) {
 		return false
 	}
 	if m.responseFunc != nil {

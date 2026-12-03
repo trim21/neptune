@@ -11,7 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/puzpuzpuz/xsync/v4"
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/atomic"
@@ -64,7 +63,6 @@ func TestPeerResponseSendsOnceAndCountsOnce(t *testing.T) {
 		log:             zerolog.New(io.Discard),
 		lastSend:        *atomic.NewInt64(time.Now().Unix()),
 		pieceUploadRate: flowrate.New(time.Second, time.Second),
-		peerRequests:    xsync.NewMap[proto.ChunkRequest, uploadRequestState](),
 	}
 
 	data := []byte{1, 2, 3, 4, 5, 6, 7}
@@ -93,7 +91,6 @@ func TestPeerResponseNoRequestDoesNotWrite(t *testing.T) {
 		log:             zerolog.New(io.Discard),
 		lastSend:        *atomic.NewInt64(time.Now().Unix()),
 		pieceUploadRate: flowrate.New(time.Second, time.Second),
-		peerRequests:    xsync.NewMap[proto.ChunkRequest, uploadRequestState](),
 	}
 
 	data := []byte{9, 9, 9, 9}
@@ -112,9 +109,7 @@ func TestPeerResponseNoRequestDoesNotWrite(t *testing.T) {
 }
 
 func TestPeerUploadRequestClaimLifecycle(t *testing.T) {
-	p := &peerImpl{
-		peerRequests: xsync.NewMap[proto.ChunkRequest, uploadRequestState](),
-	}
+	p := &peerImpl{}
 	req := proto.ChunkRequest{PieceIndex: 1, Begin: 0, Length: 16 * 1024}
 
 	require.True(t, p.AddPeerRequest(req))
@@ -126,12 +121,25 @@ func TestPeerUploadRequestClaimLifecycle(t *testing.T) {
 	require.Equal(t, []proto.ChunkRequest{req}, p.ClaimPeerRequests(1))
 	p.CancelPeerRequest(req)
 	require.False(t, p.RestorePeerRequest(req), "canceled request must not be resurrected")
+
+	// A canceled pending request must not be resurrected by the FIFO.
+	canceled := proto.ChunkRequest{PieceIndex: 2, Length: 16 * 1024}
+	require.True(t, p.AddPeerRequest(canceled))
+	p.CancelPeerRequest(canceled)
+	_, ok := p.ClaimPeerRequest()
+	require.False(t, ok)
+
+	// Re-adding the same request after cancellation must be claimable once.
+	require.True(t, p.AddPeerRequest(canceled))
+	claimed, ok := p.ClaimPeerRequest()
+	require.True(t, ok)
+	require.Equal(t, canceled, claimed)
+	_, ok = p.ClaimPeerRequest()
+	require.False(t, ok)
 }
 
 func TestPeerUploadRequestLimit(t *testing.T) {
-	p := &peerImpl{
-		peerRequests: xsync.NewMap[proto.ChunkRequest, uploadRequestState](),
-	}
+	p := &peerImpl{}
 
 	for i := range maxRequestQueue {
 		req := proto.ChunkRequest{PieceIndex: uint32(i), Length: 16 * 1024}
