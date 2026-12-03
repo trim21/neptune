@@ -6,6 +6,7 @@ package download
 import (
 	"fmt"
 	"net/netip"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -159,55 +160,127 @@ func (p *peerImpl) SetLastPickDebug(s pickDebugSnapshot) {
 
 // ── Peer requests (upload side) ──────────────────────────────────────────
 
-func (p *peerImpl) PeerRequestCount() int { return p.peerRequests.Size() }
-
-func (p *peerImpl) AddPeerRequest(req proto.ChunkRequest) bool {
-	p.uploadRequestMu.Lock()
-	defer p.uploadRequestMu.Unlock()
-
-	if p.peerRequests.Size() >= maxRequestQueue {
-		return false
-	}
-	_, loaded := p.peerRequests.LoadOrStore(req, uploadRequestPending)
-	return !loaded
+// peerRequestQueue tracks the upload requests a peer has sent. states and
+// pending are guarded by mu; pending is a FIFO so claiming is O(1) instead of
+// scanning a map. Canceled requests may remain in pending as tombstones and
+// are skipped on claim.
+type peerRequestQueue struct {
+	states  map[proto.ChunkRequest]uploadRequestState
+	pending []proto.ChunkRequest
+	head    int
+	mu      sync.Mutex
 }
 
+func (p *peerImpl) PeerRequestCount() int { return p.peerRequests.count() }
+
+func (p *peerImpl) AddPeerRequest(req proto.ChunkRequest) bool { return p.peerRequests.add(req) }
+
+func (p *peerImpl) ClaimPeerRequest() (proto.ChunkRequest, bool) { return p.peerRequests.claim() }
+
 func (p *peerImpl) ClaimPeerRequests(limit int) []proto.ChunkRequest {
+	return p.peerRequests.claimN(limit)
+}
+
+func (p *peerImpl) RestorePeerRequest(req proto.ChunkRequest) bool {
+	return p.peerRequests.restore(req)
+}
+
+func (p *peerImpl) CancelPeerRequest(req proto.ChunkRequest) { p.peerRequests.cancel(req) }
+
+func (q *peerRequestQueue) count() int {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return len(q.states)
+}
+
+func (q *peerRequestQueue) add(req proto.ChunkRequest) bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+
+	if len(q.states) >= maxRequestQueue {
+		return false
+	}
+	if _, ok := q.states[req]; ok {
+		return false
+	}
+	if q.states == nil {
+		q.states = make(map[proto.ChunkRequest]uploadRequestState)
+	}
+	q.states[req] = uploadRequestPending
+	q.pending = append(q.pending, req)
+	return true
+}
+
+func (q *peerRequestQueue) claim() (proto.ChunkRequest, bool) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return q.claimLocked()
+}
+
+func (q *peerRequestQueue) claimN(limit int) []proto.ChunkRequest {
 	if limit <= 0 {
 		return nil
 	}
 
-	p.uploadRequestMu.Lock()
-	defer p.uploadRequestMu.Unlock()
+	q.mu.Lock()
+	defer q.mu.Unlock()
 
-	requests := make([]proto.ChunkRequest, 0, min(limit, p.peerRequests.Size()))
-	p.peerRequests.Range(func(req proto.ChunkRequest, state uploadRequestState) bool {
-		if state != uploadRequestPending {
-			return true
+	requests := make([]proto.ChunkRequest, 0, min(limit, len(q.pending)-q.head))
+	for len(requests) < limit {
+		req, ok := q.claimLocked()
+		if !ok {
+			break
 		}
-		p.peerRequests.Store(req, uploadRequestClaimed)
 		requests = append(requests, req)
-		return len(requests) < limit
-	})
+	}
 	return requests
 }
 
-func (p *peerImpl) RestorePeerRequest(req proto.ChunkRequest) bool {
-	p.uploadRequestMu.Lock()
-	defer p.uploadRequestMu.Unlock()
+func (q *peerRequestQueue) claimLocked() (proto.ChunkRequest, bool) {
+	for q.head < len(q.pending) {
+		req := q.pending[q.head]
+		q.head++
+		state, ok := q.states[req]
+		if !ok || state != uploadRequestPending {
+			continue
+		}
+		q.states[req] = uploadRequestClaimed
+		return req, true
+	}
+	q.pending = q.pending[:0]
+	q.head = 0
+	return proto.ChunkRequest{}, false
+}
 
-	state, ok := p.peerRequests.Load(req)
-	if !ok || state != uploadRequestClaimed {
+func (q *peerRequestQueue) restore(req proto.ChunkRequest) bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+
+	if q.states[req] != uploadRequestClaimed {
 		return false
 	}
-	p.peerRequests.Store(req, uploadRequestPending)
+	q.states[req] = uploadRequestPending
+	q.pending = append(q.pending, req)
 	return true
 }
 
-func (p *peerImpl) CancelPeerRequest(req proto.ChunkRequest) {
-	p.uploadRequestMu.Lock()
-	p.peerRequests.Delete(req)
-	p.uploadRequestMu.Unlock()
+func (q *peerRequestQueue) cancel(req proto.ChunkRequest) {
+	q.mu.Lock()
+	delete(q.states, req)
+	q.mu.Unlock()
+}
+
+// complete consumes a claimed request. It reports false when the request was
+// canceled or never claimed.
+func (q *peerRequestQueue) complete(req proto.ChunkRequest) bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+
+	if q.states[req] != uploadRequestClaimed {
+		return false
+	}
+	delete(q.states, req)
+	return true
 }
 
 // ── Message sending ──────────────────────────────────────────────────────
