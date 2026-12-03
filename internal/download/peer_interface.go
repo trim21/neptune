@@ -66,6 +66,7 @@ type PeerInterface interface {
 	// ── Peer requests (upload side) ──────────────────────────────────
 	PeerRequestCount() int
 	AddPeerRequest(req proto.ChunkRequest) bool
+	ClaimPeerRequest() (proto.ChunkRequest, bool)
 	ClaimPeerRequests(limit int) []proto.ChunkRequest
 	RestorePeerRequest(req proto.ChunkRequest) bool
 	CancelPeerRequest(req proto.ChunkRequest)

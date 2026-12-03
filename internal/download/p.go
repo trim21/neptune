@@ -198,8 +198,6 @@ func newPeer(
 		//ResChan:   make(chan req.Response, 1),
 		myRequests: xsync.NewMap[proto.ChunkRequest, trackedRequest](),
 
-		peerRequests: xsync.NewMap[proto.ChunkRequest, uploadRequestState](),
-
 		r: bufio.NewReaderSize(d.ioDownloadRate.WrapReader(conn), units.KiB*64),
 		w: bufio.NewWriterSize(conn, units.KiB*8),
 
@@ -245,7 +243,7 @@ type peerImpl struct {
 	Bitmap                 *bm.LockFreeBitmap
 	myRequests             *xsync.Map[proto.ChunkRequest, trackedRequest]
 	allowFast              *bm.LockFreeBitmap
-	peerRequests           *xsync.Map[proto.ChunkRequest, uploadRequestState]
+	peerRequests           peerRequestQueue
 	pieceDownloadRate      *flowrate.Monitor
 	suspectPieces          *bm.Bitmap
 	responseCond           *gsync.Cond
@@ -283,7 +281,6 @@ type peerImpl struct {
 	rttMutex               sync.RWMutex
 	wm                     sync.Mutex
 	requestMu              sync.Mutex
-	uploadRequestMu        sync.Mutex
 	extDontHaveID          gsync.AtomicUint[proto.ExtensionMessage]
 	extPexID               gsync.AtomicUint[proto.ExtensionMessage]
 	readBuf                [4]byte
@@ -300,13 +297,7 @@ func (p *peerImpl) Response(res *proto.ChunkResponse) bool {
 	defer proto.PiecePool.Put(res)
 
 	p.hadTransfer.Store(true)
-	p.uploadRequestMu.Lock()
-	state, ok := p.peerRequests.Load(res.Request())
-	if ok && state == uploadRequestClaimed {
-		p.peerRequests.Delete(res.Request())
-	}
-	p.uploadRequestMu.Unlock()
-	if !ok || state != uploadRequestClaimed {
+	if !p.peerRequests.complete(res.Request()) {
 		// Request might be canceled concurrently (Cancel) or already served.
 		return false
 	}

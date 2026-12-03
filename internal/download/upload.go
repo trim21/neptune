@@ -322,11 +322,13 @@ func (d *Download) onPeerRequest(p Peer) {
 		return
 	}
 
-	for _, req := range p.ClaimPeerRequests(1) {
-		if !d.dispatchUpload(uploadReq{peer: p, req: req}) {
-			p.RestorePeerRequest(req)
-			d.uploadBacklog.Store(true)
-		}
+	req, ok := p.ClaimPeerRequest()
+	if !ok {
+		return
+	}
+	if !d.dispatchUpload(uploadReq{peer: p, req: req}) {
+		p.RestorePeerRequest(req)
+		d.uploadBacklog.Store(true)
 	}
 }
 
