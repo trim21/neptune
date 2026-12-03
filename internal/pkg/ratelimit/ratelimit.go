@@ -13,30 +13,23 @@ import (
 	"go.uber.org/atomic"
 )
 
-// maxSleep is the upper bound for a single Wait sleep cycle.
-// It ensures that dynamic rate changes (via Update) and context cancellations
-// are noticed within this interval, while adding negligible overhead for
-// typical rates (MB/s range) where the computed sleep is far shorter.
-const maxSleep = 50 * time.Millisecond
-
 // Limiter controls the rate of byte transfers using a token bucket algorithm.
 // Tokens represent bytes and are replenished at the configured rate.
 // A zero-value Limiter imposes no limit.
 type Limiter struct {
-	// start is the reference time for token generation.
-	// It is re-anchored on creation and every Update() call to ensure
-	// rate changes are accurately reflected.
+	// start is the reference time for token generation. It is re-anchored on
+	// creation and every Update() call to ensure rate changes are reflected.
 	start time.Time
-	// consumed tracks how much time (in seconds) has already been
-	// converted to tokens since start. This avoids the race where
-	// concurrent refill calls overwrite a shared l.last, causing only
-	// the first caller to receive accumulated tokens.
+	// changed is closed and replaced by Update to wake sleeping waiters.
+	changed chan struct{}
+	// consumed tracks how much time (in seconds) has already been converted to
+	// tokens since start, so concurrent refills never overwrite each other's
+	// accounting.
 	consumed float64
-
-	rate   atomic.Int64
-	tokens float64
-	burst  float64
-	mu     sync.Mutex
+	rate     atomic.Int64
+	tokens   float64
+	burst    float64
+	mu       sync.Mutex
 }
 
 func computeBurst(rate float64) float64 {
@@ -59,19 +52,25 @@ func New(rate int64) *Limiter {
 	burst := computeBurst(r)
 
 	return &Limiter{
-		rate:   *atomic.NewInt64(rate),
-		tokens: burst,
-		burst:  burst,
-		start:  time.Now(),
+		rate:    *atomic.NewInt64(rate),
+		changed: make(chan struct{}),
+		tokens:  burst,
+		burst:   burst,
+		start:   time.Now(),
 	}
 }
 
 // Update dynamically changes the rate limit.
 // If rate <= 0, the limiter becomes unlimited.
-// Waiting goroutines will notice the change within maxSleep.
+// Sleeping goroutines are woken to recompute against the new rate.
 func (l *Limiter) Update(rate int64) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+
+	if l.changed != nil {
+		close(l.changed)
+	}
+	l.changed = make(chan struct{})
 
 	if rate <= 0 {
 		l.rate.Store(0)
@@ -116,10 +115,7 @@ func (l *Limiter) Wait(ctx context.Context, n int) error {
 	// By going negative early (debt model), we prevent other goroutines from
 	// consuming the same tokens, avoiding "token stealing" that causes jitter
 	// when multiple peers share a limiter.
-	// Each sleep cycle is capped at maxSleep so that dynamic rate changes via
-	// Update() are noticed promptly.
-	//
-	// A single timer is reused across sleep cycles to avoid allocating a new
+	// A single timer is reused across wakeups to avoid allocating a new
 	// runtime timer on every iteration while the limiter stays throttled.
 	var timer *time.Timer
 	defer func() {
@@ -140,7 +136,7 @@ func (l *Limiter) Wait(ctx context.Context, n int) error {
 		debt := -l.tokens
 		waitTime := time.Duration(debt / r * float64(time.Second))
 		waitTime = max(waitTime, time.Microsecond) // prevent busy-wait
-		waitTime = min(waitTime, maxSleep)
+		changed := l.changed
 
 		l.mu.Unlock()
 
@@ -162,6 +158,8 @@ func (l *Limiter) Wait(ctx context.Context, n int) error {
 			}
 			l.mu.Unlock()
 			return ctx.Err()
+		case <-changed:
+			// Rate changed; recompute the wait against the new rate.
 		case <-timer.C:
 		}
 
