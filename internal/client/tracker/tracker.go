@@ -647,9 +647,12 @@ func (t *Trackers) anyDueLocked(now time.Time) bool {
 }
 
 // earliestNextAnnounce returns the next time the loop must wake up: a
-// staggered pending event or the earliest leading-tier NextAnnounce. Backup
-// tier times are excluded: they are only reached through the failover path
-// inside a round, so they must not wake the loop on their own.
+// staggered pending event or the earliest leading-tier NextAnnounce. An
+// inactive chain only wakes for pending events: a stopped round leaves the
+// trackers' NextAnnounce untouched, and arming the timer on that expired time
+// would make the loop fire immediately on every iteration. Backup tier times
+// are excluded: they are only reached through the failover path inside a
+// round, so they must not wake the loop on their own.
 func (t *Trackers) earliestNextAnnounce() (time.Time, bool) {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
@@ -678,6 +681,11 @@ func (t *Trackers) earliestNextAnnounce() (time.Time, bool) {
 		consider(time.Now())
 	} else if t.pendingEvent != "" {
 		consider(t.pendingAt)
+	}
+	if !t.active {
+		// A stopped chain must not schedule regular rounds; runDueRound already
+		// gates them on active, so only the timer has to skip the tier times.
+		return next, ok
 	}
 	for _, tier := range t.tiers {
 		if len(tier.Trackers) == 0 {

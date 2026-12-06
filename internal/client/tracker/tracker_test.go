@@ -63,6 +63,21 @@ func TestEarliestNextAnnounceWhileInflight(t *testing.T) {
 	require.True(t, next.IsZero())
 }
 
+// TestEarliestNextAnnounceWhileInactive verifies that a stopped chain does not
+// arm the loop timer on a tracker's stale NextAnnounce. Stop leaves the times
+// of the last announce untouched, so once they expire a timer set on them
+// fires immediately and the loop busy-spins instead of sleeping.
+func TestEarliestNextAnnounceWhileInactive(t *testing.T) {
+	trackers := New(context.Background(), Config{})
+	due := time.Now().Add(-time.Minute) // expired before the chain was stopped
+	tr := &Tracker{URL: "http://tracker.test/announce", NextAnnounce: due}
+	trackers.SetTiers([]TrackerTier{{Trackers: []*Tracker{tr}}})
+
+	next, ok := trackers.earliestNextAnnounce()
+	require.False(t, ok, "inactive chain must not arm a timer on an expired NextAnnounce")
+	require.True(t, next.IsZero())
+}
+
 // TestSchedulerRunsRegularRoundAtDueTime verifies that a regular (no-event)
 // round fires when a tracker's NextAnnounce expires.
 func TestSchedulerRunsRegularRoundAtDueTime(t *testing.T) {
