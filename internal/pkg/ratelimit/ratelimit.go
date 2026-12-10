@@ -33,7 +33,11 @@ type Limiter struct {
 }
 
 func computeBurst(rate float64) float64 {
-	const minBurst = 128 * 1024
+	// One standard block is the smallest useful burst: at very low rates a
+	// smaller bucket would block every single block. Keeping the floor this
+	// low bounds how far a short sampling window can exceed the configured
+	// rate (128 KiB used to add ~40% to a 300 KiB/s limit).
+	const minBurst = 16 * 1024
 	burst := rate * 0.05
 	if burst < minBurst {
 		burst = minBurst

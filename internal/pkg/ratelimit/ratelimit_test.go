@@ -66,9 +66,9 @@ func TestUpdate(t *testing.T) {
 func TestLimiterBlocks(t *testing.T) {
 	l := New(100)
 
-	// Exhaust the 128 KB min burst first.
+	// Exhaust the 16 KB min burst first.
 	start := time.Now()
-	err := l.Wait(context.Background(), 128*1024)
+	err := l.Wait(context.Background(), 16*1024)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -95,7 +95,7 @@ func TestLimiterContextCancel(t *testing.T) {
 	l := New(1)
 
 	// Exhaust burst so the next Wait enters the slow path.
-	if err := l.Wait(context.Background(), 128*1024); err != nil {
+	if err := l.Wait(context.Background(), 16*1024); err != nil {
 		t.Fatal(err)
 	}
 
@@ -112,7 +112,7 @@ func TestUpdateToUnlimitedWhileWaiting(t *testing.T) {
 	l := New(1)
 
 	// Exhaust burst so the next Wait enters the slow path.
-	if err := l.Wait(context.Background(), 128*1024); err != nil {
+	if err := l.Wait(context.Background(), 16*1024); err != nil {
 		t.Fatal(err)
 	}
 
@@ -141,7 +141,7 @@ func TestConcurrentWaitFairness(t *testing.T) {
 	l := New(1000) // 1 KB/s
 
 	// Exhaust burst first.
-	if err := l.Wait(context.Background(), 128*1024); err != nil {
+	if err := l.Wait(context.Background(), 16*1024); err != nil {
 		t.Fatal(err)
 	}
 
@@ -175,7 +175,7 @@ func TestUpdateToLowerRateWhileWaiting(t *testing.T) {
 	l := New(2000) // 2 KB/s
 
 	// Exhaust burst.
-	if err := l.Wait(context.Background(), 128*1024); err != nil {
+	if err := l.Wait(context.Background(), 16*1024); err != nil {
 		t.Fatal(err)
 	}
 
@@ -204,5 +204,28 @@ func TestUpdateToLowerRateWhileWaiting(t *testing.T) {
 	}
 	if elapsed > 2500*time.Millisecond {
 		t.Fatalf("expected <2.5s, got %v (too slow)", elapsed)
+	}
+}
+
+func TestInitialBurstIsBounded(t *testing.T) {
+	const (
+		rate  = 300 * 1024
+		block = 16 * 1024
+	)
+	l := New(rate)
+
+	// The limiter starts with a full bucket. At 300 KiB/s the old 128 KiB
+	// minimum burst released ~428 KiB in the first second.
+	start := time.Now()
+	released := 0
+	for time.Since(start) < time.Second {
+		if err := l.Wait(context.Background(), block); err != nil {
+			t.Fatal(err)
+		}
+		released += block
+	}
+
+	if limit := rate + 2*block; released > limit {
+		t.Fatalf("released %d bytes in first second, want <= %d", released, limit)
 	}
 }
