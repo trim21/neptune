@@ -15,7 +15,6 @@ import (
 	"github.com/trim21/errgo"
 
 	"neptune/internal/mse"
-	"neptune/internal/pkg/global"
 	"neptune/internal/pkg/global/tasks"
 	"neptune/internal/proto"
 	"neptune/internal/util"
@@ -98,6 +97,11 @@ func (c *Client) Start() error {
 	return nil
 }
 
+// inboundHandshakeTimeout bounds MSE and the BitTorrent handshake for incoming
+// connections. Handshaking connections hold a global connection slot but are
+// not registered in peer lists, so turnover cannot evict them.
+const inboundHandshakeTimeout = 30 * time.Second
+
 func (c *Client) startListen() error {
 	var lc = net.ListenConfig{
 		Control:   nil,
@@ -134,7 +138,7 @@ func (c *Client) startListen() error {
 				_ = tcp.SetLinger(0)
 			}
 
-			_ = conn.SetDeadline(time.Now().Add(global.ConnTimeout))
+			_ = conn.SetDeadline(time.Now().Add(inboundHandshakeTimeout))
 
 			c.session.ConnCount.Add(1)
 
