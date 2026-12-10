@@ -305,7 +305,7 @@ func TestApplyAnnounceResultFailureBackoff(t *testing.T) {
 	interval := 30 * time.Minute
 	trackers.applyAnnounceResult(tr, AnnounceResponse{Interval: interval})
 	assert.EqualValues(t, 0, tr.failedCount)
-	assert.Nil(t, tr.Err)
+	require.NoError(t, tr.Err)
 	assert.GreaterOrEqual(t, tr.Interval, interval)
 	assert.LessOrEqual(t, tr.Interval, time.Duration(1.15*float64(interval)))
 }
@@ -446,8 +446,7 @@ func TestBackupDrivesRoundWhenPrimaryInFailureBackoff(t *testing.T) {
 // after the first one still outside failure backoff cannot drive a round,
 // because attemptTiers would stop at the alive tier before reaching it.
 func TestDeepTierDoesNotDriveRoundPastAliveTier(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 
 	requests := make(chan *http.Request, 1)
 	trackers := newTestTrackers(ctx, roundTripperFunc(func(req *http.Request) (*http.Response, error) {
@@ -511,8 +510,7 @@ func TestDeepTierDrivesWhenEarlierTiersAreInBackoff(t *testing.T) {
 // TestShutdownConcurrentWithReplace exercises the URL snapshot in Shutdown
 // while Replace rewrites the same tracker.
 func TestShutdownConcurrentWithReplace(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 
 	trackers := newTestTrackers(ctx, roundTripperFunc(func(req *http.Request) (*http.Response, error) {
 		return successResponse(req), nil
@@ -556,7 +554,7 @@ func TestReplaceResetsFailureBackoff(t *testing.T) {
 
 	assert.Equal(t, "http://tracker.test/new", tr.URL)
 	assert.Zero(t, tr.failedCount)
-	assert.Nil(t, tr.Err)
+	require.NoError(t, tr.Err)
 	assert.Empty(t, tr.FailureMessage)
 	assert.True(t, tr.LastAnnounceTime.IsZero())
 	assert.Zero(t, tr.Interval)
