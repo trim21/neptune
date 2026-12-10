@@ -242,11 +242,11 @@ func (p *peerImpl) write(e Event) error {
 	p.lastSend.Store(time.Now().Unix())
 
 	if e.keepAlive {
-		p.log.Trace().Msg("send keepalive")
+		p.logger().Trace().Msg("send keepalive")
 		return proto.SendKeepAlive(p.w)
 	}
 
-	p.log.Trace().Stringer("event", e.Event).Msg("send")
+	p.logger().Trace().Stringer("event", e.Event).Msg("send")
 
 	switch e.Event {
 	case proto.Choke:

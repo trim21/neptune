@@ -231,6 +231,7 @@ var ErrPeerSendInvalidData = errors.New("addrPort send invalid data")
 
 type peerImpl struct {
 	log                    zerolog.Logger
+	handshakeLog           atomic.Pointer[zerolog.Logger]
 	connectedAt            time.Time
 	ctx                    context.Context
 	Conn                   net.Conn
@@ -293,6 +294,16 @@ type peerImpl struct {
 	lastPickDebug          pickDebug
 }
 
+// logger returns the base logger, or the handshake-enriched one once the
+// outbound handshake published peer_id. The enriched logger is written by the
+// start goroutine while close/send paths read it, so it needs atomic access.
+func (p *peerImpl) logger() *zerolog.Logger {
+	if l := p.handshakeLog.Load(); l != nil {
+		return l
+	}
+	return &p.log
+}
+
 func (p *peerImpl) Response(res *proto.ChunkResponse) bool {
 	defer proto.PiecePool.Put(res)
 
@@ -314,7 +325,7 @@ func (p *peerImpl) Response(res *proto.ChunkResponse) bool {
 func (p *peerImpl) reserveRequest(req proto.ChunkRequest, claim BlockClaim) bool {
 	_, exist := p.myRequests.LoadOrStore(req, trackedRequest{claim: claim, sentAt: time.Now()})
 	if exist {
-		p.log.Trace().Msg("myRequests already sent")
+		p.logger().Trace().Msg("myRequests already sent")
 		return false
 	}
 	return true
@@ -344,7 +355,7 @@ func (p *peerImpl) Close() {
 	}
 
 	p.disconnecting.Store(true)
-	p.log.Trace().Caller(1).Msg("close")
+	p.logger().Trace().Caller(1).Msg("close")
 
 	// Decrement picker refcount for all pieces this peer had,
 	// and abort any blocks we had requested from this peer.
@@ -696,7 +707,7 @@ func (p *peerImpl) checkRequestTimeouts() {
 				if consecutiveTimeouts >= snubThreshold && !p.snubbed.Load() {
 					p.snubbed.Store(true)
 					p.snubbedAt.Store(now.Unix())
-					p.log.Trace().Int("consecutive", consecutiveTimeouts).Msg("peer snubbed: repeated timeouts")
+					p.logger().Trace().Int("consecutive", consecutiveTimeouts).Msg("peer snubbed: repeated timeouts")
 
 					// Clear all remaining in-flight and queued requests on snub.
 					p.requestMu.Lock()
@@ -714,7 +725,7 @@ func (p *peerImpl) checkRequestTimeouts() {
 				if p.snubbed.Load() {
 					p.snubbed.Store(false)
 					p.desiredQueueSize.Store(1)
-					p.log.Debug().Msg("peer un-snubbed: no recent timeouts")
+					p.logger().Debug().Msg("peer un-snubbed: no recent timeouts")
 					consecutiveTimeouts = 0
 				}
 			}
@@ -723,12 +734,12 @@ func (p *peerImpl) checkRequestTimeouts() {
 }
 
 func (p *peerImpl) start(skipHandshake bool) {
-	p.log.Trace().Msg("start")
+	p.logger().Trace().Msg("start")
 	defer p.Close()
 
 	_ = p.Conn.SetWriteDeadline(time.Now().Add(time.Second * 30))
 	if err := proto.SendHandshake(p.Conn, p.d.info.Hash, NewPeerID(), p.d.private); err != nil {
-		p.log.Trace().Err(err).Msg("failed to send handshake to addrPort")
+		p.logger().Trace().Err(err).Msg("failed to send handshake to addrPort")
 		return
 	}
 
@@ -736,12 +747,12 @@ func (p *peerImpl) start(skipHandshake bool) {
 		_ = p.Conn.SetReadDeadline(time.Now().Add(time.Second * 30))
 		h, err := proto.ReadHandshake(p.r)
 		if err != nil {
-			p.log.Trace().Err(err).Msg("failed to read handshake")
+			p.logger().Trace().Err(err).Msg("failed to read handshake")
 			return
 		}
 
 		if h.InfoHash != p.d.info.Hash {
-			p.log.Trace().Msgf("addrPort info hash mismatch %x", h.InfoHash)
+			p.logger().Trace().Msgf("addrPort info hash mismatch %x", h.InfoHash)
 			return
 		}
 
@@ -751,20 +762,21 @@ func (p *peerImpl) start(skipHandshake bool) {
 
 		p.peerID.Store(&h.PeerID)
 
-		p.log = p.log.With().Str("peer_id", url.QueryEscape(string(h.PeerID[:]))).Logger()
-		p.log.Trace().Msg("connect to addrPort")
+		enriched := p.log.With().Str("peer_id", url.QueryEscape(string(h.PeerID[:]))).Logger()
+		p.handshakeLog.Store(&enriched)
+		enriched.Trace().Msg("connect to addrPort")
 		ua := util.ParsePeerID(h.PeerID)
 		p.userAgent.Store(&ua)
 	}
 
 	if p.fastExtension {
-		p.log.Trace().Msg("support fast extension")
+		p.logger().Trace().Msg("support fast extension")
 	}
 	if p.subExtensions {
-		p.log.Trace().Msg("support sub extension")
+		p.logger().Trace().Msg("support sub extension")
 	}
 	if p.dhtEnabled {
-		p.log.Trace().Msg("support DHT")
+		p.logger().Trace().Msg("support DHT")
 	}
 
 	// sync point, after both side send handshake and starting send peer messages
@@ -791,7 +803,7 @@ func (p *peerImpl) start(skipHandshake bool) {
 					// checking...): the connection only holds a global slot
 					// and keeps alive for nothing. Close it; the connect loop
 					// re-dials when the download becomes active again.
-					p.log.Debug().Msg("peer: download inactive, closing connection")
+					p.logger().Debug().Msg("peer: download inactive, closing connection")
 					return
 				}
 				if time.Now().Unix()-p.lastSend.Load() >= 60 {
@@ -809,7 +821,7 @@ func (p *peerImpl) start(skipHandshake bool) {
 		return
 	}
 	if !p.d.peerList.Register(p) {
-		p.log.Trace().Msg("duplicate connection, closing")
+		p.logger().Trace().Msg("duplicate connection, closing")
 		return
 	}
 
@@ -825,7 +837,7 @@ func (p *peerImpl) start(skipHandshake bool) {
 
 		err := p.decodeEvents(&event)
 		if err != nil {
-			p.log.Trace().Err(err).Msg("failed to decode event")
+			p.logger().Trace().Err(err).Msg("failed to decode event")
 			p.closeErr.Store(&err)
 			return
 		}
@@ -834,7 +846,7 @@ func (p *peerImpl) start(skipHandshake bool) {
 			continue
 		}
 
-		p.log.Trace().Stringer("event", event.Event).Msg("receive event")
+		p.logger().Trace().Stringer("event", event.Event).Msg("receive event")
 
 		switch event.Event {
 		case proto.Bitfield:
@@ -851,7 +863,7 @@ func (p *peerImpl) start(skipHandshake bool) {
 			}
 		case proto.Have:
 			if event.Index >= p.d.info.NumPieces {
-				p.log.Debug().Uint32("index", event.Index).Msg("peer send 'Have' message with invalid index")
+				p.logger().Debug().Uint32("index", event.Index).Msg("peer send 'Have' message with invalid index")
 				return
 			}
 
@@ -877,7 +889,7 @@ func (p *peerImpl) start(skipHandshake bool) {
 			p.hadTransfer.Store(true)
 			claim, ok := p.resIsValid(event.Res)
 			if !ok {
-				p.log.Trace().Msg("failed to validate response")
+				p.logger().Trace().Msg("failed to validate response")
 				// send response without myRequests
 				return
 			}
@@ -889,7 +901,7 @@ func (p *peerImpl) start(skipHandshake bool) {
 			if p.snubbed.Load() {
 				p.snubbed.Store(false)
 				p.desiredQueueSize.Store(1)
-				p.log.Debug().Msg("peer un-snubbed: responding again")
+				p.logger().Debug().Msg("peer un-snubbed: responding again")
 			}
 
 			select {
@@ -914,7 +926,7 @@ func (p *peerImpl) start(skipHandshake bool) {
 			}
 		case proto.Extended:
 			if event.ExtensionID == proto.ExtensionHandshake {
-				p.log.Trace().Any("ext", event.ExtHandshake).Msg("receive extension handshake")
+				p.logger().Trace().Any("ext", event.ExtHandshake).Msg("receive extension handshake")
 
 				if event.ExtHandshake.V.Set {
 					v := event.ExtHandshake.V.Value // copy to avoid pointing into reused event struct
@@ -994,7 +1006,7 @@ func (p *peerImpl) start(skipHandshake bool) {
 		case proto.Cancel:
 			p.CancelPeerRequest(event.Req)
 		case proto.Reject:
-			p.log.Trace().Msgf("reject %+v", event.Req)
+			p.logger().Trace().Msgf("reject %+v", event.Req)
 			p.requestMu.Lock()
 			tracked, ok := p.myRequests.LoadAndDelete(event.Req)
 			p.requestMu.Unlock()
@@ -1004,7 +1016,7 @@ func (p *peerImpl) start(skipHandshake bool) {
 			}
 		case proto.AllowedFast:
 			if event.Index >= p.d.info.NumPieces {
-				p.log.Debug().Uint32("index", event.Index).Msg("peer send 'AllowedFast' message with invalid index")
+				p.logger().Debug().Uint32("index", event.Index).Msg("peer send 'AllowedFast' message with invalid index")
 				return
 			}
 
