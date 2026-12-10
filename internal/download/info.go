@@ -4,7 +4,9 @@
 package download
 
 import (
+	"maps"
 	"math"
+	"slices"
 
 	"neptune/internal/pkg/as"
 )
@@ -47,8 +49,10 @@ func (d *Download) Info(keys []string) TorrentInfo {
 	d.s.mu.RLock()
 	defer d.s.mu.RUnlock()
 
-	custom := d.s.custom
-	if len(keys) > 0 && custom != nil {
+	var custom map[string]string
+	if len(keys) == 0 {
+		custom = maps.Clone(d.s.custom)
+	} else if d.s.custom != nil {
 		custom = make(map[string]string, len(keys))
 		for _, k := range keys {
 			if v, ok := d.s.custom[k]; ok {
@@ -68,7 +72,7 @@ func (d *Download) Info(keys []string) TorrentInfo {
 		DownloadDir:          d.s.downloadDir,
 		ErrorMessage:         d.ErrorMsg(),
 		TrackerErrors:        d.trackerErrors(),
-		Tags:                 d.s.tags,
+		Tags:                 slices.Clone(d.s.tags),
 		Custom:               custom,
 		DownloadRate:         d.pieceDownloadRate.Status().CurRate,
 		DownloadTotal:        d.downloaded.Load(),
