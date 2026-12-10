@@ -117,7 +117,9 @@ type Tracker struct {
 	everAttempted atomic.Bool
 }
 
-// ErrorMessage returns the current error state description.
+// ErrorMessage returns the current error state description. Callers must
+// synchronize with announce writers, normally by holding Trackers.mu or by
+// reading through Trackers.Each.
 func (t *Tracker) ErrorMessage() string {
 	if t.FailureMessage != "" {
 		return t.FailureMessage
@@ -353,8 +355,6 @@ func (t *Trackers) HasNoLeechers() bool {
 	return anyReport && !hasLeecher
 }
 
-// SetError updates the error message for a tracker URL.
-
 // Info holds tracker metadata for API responses.
 type Info struct {
 	URL  string
@@ -363,11 +363,15 @@ type Info struct {
 }
 
 // SetTiers replaces the tracker tier list. It does not schedule anything by
-// itself: trackers are picked up by the next round (their NextAnnounce is
-// zero-valued, i.e. immediately due).
+// itself: a zero NextAnnounce is only attempted when a round reaches that
+// tier; it does not drive scheduling on its own. The list is cloned so the
+// caller may reuse or modify the argument afterwards.
 func (t *Trackers) SetTiers(tiers []TrackerTier) {
 	t.mu.Lock()
-	t.tiers = tiers
+	t.tiers = make([]TrackerTier, len(tiers))
+	for i, tier := range tiers {
+		t.tiers[i].Trackers = slices.Clone(tier.Trackers)
+	}
 	t.mu.Unlock()
 	t.wake()
 }
@@ -422,7 +426,11 @@ func (t *Trackers) Remove(url string) {
 	}
 }
 
-// Replace renames tracker URLs. Scheduling state is kept on the same Tracker.
+// Replace renames tracker URLs while keeping the same Tracker identity. The
+// failure backoff and observable result state belong to the old URL and are
+// reset; an announce already in flight to the old URL may still apply its
+// response afterwards and overwrite NextAnnounce, a bounded and accepted
+// delay before the new URL is announced.
 func (t *Trackers) Replace(replacements map[string]string) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -441,6 +449,9 @@ func (t *Trackers) Replace(replacements map[string]string) {
 				tr.Err = nil
 				tr.FailureMessage = ""
 				tr.failedCount = 0
+				tr.LastAnnounceTime = time.Time{}
+				tr.Interval = 0
+				tr.PeerCount = 0
 				tr.EarliestAnnounce = time.Time{}
 				if t.active {
 					tr.NextAnnounce = time.Now()
@@ -470,7 +481,9 @@ func (t *Trackers) List() []Info {
 
 // Each calls fn for every tracker under read lock.
 // The callback must not call any Trackers method that acquires the write lock
-// (Add, Remove, SetTiers, Start, Announce, etc.) — this would deadlock.
+// (Add, Remove, SetTiers, Start, Announce, etc.) — this would deadlock — and
+// must not mutate the Tracker fields it receives; those are owned by Trackers
+// and protected by its lock.
 func (t *Trackers) Each(fn func(tierIdx int, tr *Tracker)) {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
@@ -495,6 +508,8 @@ func (t *Trackers) URLs() [][]string {
 	return urls
 }
 
+// SetError updates the error message for a tracker URL. Caller must hold
+// t.mu.
 func (t *Trackers) SetError(tr *Tracker) {
 	if msg := tr.ErrorMessage(); msg != "" {
 		t.Errors.Store(tr.URL, msg)
@@ -518,32 +533,38 @@ func (t *Trackers) IsActive() bool {
 // complete concurrently, but its response has no renewal effect because the
 // chain is already inactive and the pending state has been cleared.
 func (t *Trackers) Shutdown() {
+	type stoppedTracker struct {
+		tr  *Tracker
+		url string
+	}
 	t.mu.Lock()
 	t.active = false
 	t.pendingEvent = ""
 	t.pendingAt = time.Time{}
 	t.pendingCompleted = false
 	t.reannounce = false
-	var trackers []*Tracker
+	var trackers []stoppedTracker
 	for _, tier := range t.tiers {
 		for _, tr := range tier.Trackers {
 			if tr.everAttempted.Load() {
-				trackers = append(trackers, tr)
+				trackers = append(trackers, stoppedTracker{tr: tr, url: tr.URL})
 			}
 		}
 	}
 	t.mu.Unlock()
 	t.wake()
 
-	for _, tr := range trackers {
+	for _, item := range trackers {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		_, err := t.announceReqWithSem(ctx, EventStopped, tr.URL, 5*time.Second)
+		_, err := t.announceReqWithSem(ctx, EventStopped, item.url, 5*time.Second)
 		cancel()
 
 		if err != nil {
 			t.mu.Lock()
-			tr.Err = err
-			t.SetError(tr)
+			if t.containsTrackerLocked(item.tr) {
+				item.tr.Err = err
+				t.SetError(item.tr)
+			}
 			t.mu.Unlock()
 		}
 	}
@@ -638,18 +659,18 @@ func (t *Trackers) runDueRound() bool {
 	return false
 }
 
-// anyDueLocked reports whether a regular round has work to do. The first
-// non-empty tier normally drives the regular rhythm; backup tiers are only
-// reached through the failover path inside a round. When every tracker in that
-// leading tier is in failure backoff, backup tiers may drive the round too,
-// otherwise their announce interval would be held hostage by the failed
-// primary's backoff.
+// anyDueLocked reports whether a regular round has work to do. Tiers are
+// scanned in announce order and the scan stops at the first tier that still
+// has a tracker outside failure backoff: deeper tiers are only reached through
+// the failover path inside a round, so their expired NextAnnounce must not
+// start a round that would stop before reaching them. Tiers before that one
+// are entirely in failure backoff and may give their due trackers one retry.
 func (t *Trackers) anyDueLocked(now time.Time) bool {
-	alive := t.leadingTierAliveLocked()
 	for _, tier := range t.tiers {
 		if len(tier.Trackers) == 0 {
 			continue
 		}
+		alive := tierAliveLocked(tier)
 		for _, tr := range tier.Trackers {
 			if !tr.NextAnnounce.IsZero() && !now.Before(tr.NextAnnounce) {
 				return true
@@ -662,30 +683,25 @@ func (t *Trackers) anyDueLocked(now time.Time) bool {
 	return false
 }
 
-// leadingTierAliveLocked reports whether the first non-empty tier still has a
-// tracker outside failure backoff. Caller must hold t.mu.
-func (t *Trackers) leadingTierAliveLocked() bool {
-	for _, tier := range t.tiers {
-		if len(tier.Trackers) == 0 {
-			continue
+// tierAliveLocked reports whether tier has a tracker outside failure backoff.
+// Caller must hold t.mu.
+func tierAliveLocked(tier TrackerTier) bool {
+	for _, tr := range tier.Trackers {
+		if tr.failedCount == 0 {
+			return true
 		}
-		for _, tr := range tier.Trackers {
-			if tr.failedCount == 0 {
-				return true
-			}
-		}
-		return false
 	}
 	return false
 }
 
 // earliestNextAnnounce returns the next time the loop must wake up: a
-// staggered pending event or the earliest leading-tier NextAnnounce. An
-// inactive chain only wakes for pending events: a stopped round leaves the
-// trackers' NextAnnounce untouched, and arming the timer on that expired time
-// would make the loop fire immediately on every iteration. Backup tier times
-// are excluded while the leading tier is alive; when it is entirely in failure
-// backoff, they drive the loop so the backup keeps its own interval.
+// staggered pending event or the earliest NextAnnounce that can actually start
+// a round. An inactive chain only wakes for pending events: a stopped round
+// leaves the trackers' NextAnnounce untouched, and arming the timer on that
+// expired time would make the loop fire immediately on every iteration. Tiers
+// after the first one still outside failure backoff are excluded, mirroring
+// anyDueLocked: their times cannot start a round until the earlier live tier
+// fails or becomes due.
 func (t *Trackers) earliestNextAnnounce() (time.Time, bool) {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
@@ -720,7 +736,6 @@ func (t *Trackers) earliestNextAnnounce() (time.Time, bool) {
 		// gates them on active, so only the timer has to skip the tier times.
 		return next, ok
 	}
-	alive := t.leadingTierAliveLocked()
 	for _, tier := range t.tiers {
 		if len(tier.Trackers) == 0 {
 			continue
@@ -728,7 +743,7 @@ func (t *Trackers) earliestNextAnnounce() (time.Time, bool) {
 		for _, tr := range tier.Trackers {
 			consider(tr.NextAnnounce)
 		}
-		if alive {
+		if tierAliveLocked(tier) {
 			break
 		}
 	}
@@ -759,9 +774,10 @@ func (t *Trackers) finishRound() {
 // attemptTiers walks the tiers in order. Within a tier all eligible trackers
 // are announced in parallel; when at least one succeeds the round ends. Only
 // when the whole tier is attempted and every attempt fails does the round
-// advance to the next tier. A tracker that is still throttled (not due yet)
+// advance to the next tier. A tracker throttled after a successful announce
 // ends the round: the tier is alive, just quiet, so backups must not be
-// activated.
+// activated. A tracker in failure backoff is not alive and does not block the
+// failover path.
 func (t *Trackers) attemptTiers(event AnnounceEvent, useEarliest bool) {
 	now := time.Now()
 
@@ -889,6 +905,7 @@ func (t *Trackers) applyAnnounceResult(tr *Tracker, r AnnounceResponse) {
 		tr.Interval = failureBackoffInterval(tr.failedCount)
 		tr.NextAnnounce = now.Add(tr.Interval)
 		tr.EarliestAnnounce = now.Add(defaultAnnounceInterval)
+		tr.PeerCount = 0
 		tr.Err = r.Err
 		t.SetError(tr)
 		t.mu.Unlock()
@@ -902,19 +919,19 @@ func (t *Trackers) applyAnnounceResult(tr *Tracker, r AnnounceResponse) {
 	tr.NextAnnounce = now.Add(interval)
 	tr.Err = nil
 	tr.PeerCount = len(r.Peers)
-	url := tr.URL
 	t.SetError(tr)
-	t.mu.Unlock()
-
+	// Store swarm counts under the lock so a concurrent Remove cannot delete
+	// the URL between the membership check and these writes.
 	if r.Seeders > 0 {
-		t.Seeds.Store(url, r.Seeders)
+		t.Seeds.Store(tr.URL, r.Seeders)
 	}
 	// Store leecher counts whenever the tracker explicitly reported an
 	// "incomplete" field (including zero). Only explicit reports are stored so
 	// callers can distinguish "swarm has no leechers" from "no data yet".
 	if r.LeechersKnown {
-		t.Leechers.Store(url, r.Leechers)
+		t.Leechers.Store(tr.URL, r.Leechers)
 	}
+	t.mu.Unlock()
 
 	r.Peers = lo.Uniq(r.Peers)
 	if len(r.Peers) > 0 && t.peersCh != nil {
@@ -922,7 +939,10 @@ func (t *Trackers) applyAnnounceResult(tr *Tracker, r AnnounceResponse) {
 		for i, addr := range r.Peers {
 			peers[i] = DiscoveredPeer{AddrPort: addr, Source: PeerSourceTracker}
 		}
-		t.peersCh <- peers
+		select {
+		case t.peersCh <- peers:
+		case <-t.ctx.Done():
+		}
 	}
 }
 
@@ -964,8 +984,10 @@ func (t *Trackers) announceStopped() {
 			_, err := t.announceReqWithSem(t.ctx, EventStopped, item.url, 15*time.Second)
 			if err != nil {
 				t.mu.Lock()
-				item.tr.Err = err
-				t.SetError(item.tr)
+				if t.containsTrackerLocked(item.tr) {
+					item.tr.Err = err
+					t.SetError(item.tr)
+				}
 				t.mu.Unlock()
 			}
 		}(item)

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/netip"
 	"strings"
 	"sync"
 	"testing"
@@ -412,7 +413,7 @@ func TestBackupDrivesRoundWhenPrimaryInFailureBackoff(t *testing.T) {
 	}
 	backup := &Tracker{
 		URL:          "http://tracker.test/backup",
-		NextAnnounce: time.Now().Add(75 * time.Millisecond),
+		NextAnnounce: time.Now().Add(-time.Second),
 	}
 	trackers.SetTiers([]TrackerTier{
 		{Trackers: []*Tracker{primary}},
@@ -440,6 +441,99 @@ func TestBackupDrivesRoundWhenPrimaryInFailureBackoff(t *testing.T) {
 	}
 }
 
+// TestDeepTierDoesNotDriveRoundPastAliveTier is the regression for the
+// scheduling rule shared by anyDueLocked and earliestNextAnnounce: a tier
+// after the first one still outside failure backoff cannot drive a round,
+// because attemptTiers would stop at the alive tier before reaching it.
+func TestDeepTierDoesNotDriveRoundPastAliveTier(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	requests := make(chan *http.Request, 1)
+	trackers := newTestTrackers(ctx, roundTripperFunc(func(req *http.Request) (*http.Response, error) {
+		requests <- req
+		return successResponse(req), nil
+	}))
+
+	now := time.Now()
+	primary := &Tracker{URL: "http://tracker.test/primary", failedCount: 2, NextAnnounce: now.Add(time.Hour)}
+	middle := &Tracker{URL: "http://tracker.test/middle", NextAnnounce: now.Add(30 * time.Minute)}
+	deep := &Tracker{URL: "http://tracker.test/deep", failedCount: 1, NextAnnounce: now.Add(-time.Second)}
+	trackers.SetTiers([]TrackerTier{
+		{Trackers: []*Tracker{primary}},
+		{Trackers: []*Tracker{middle}},
+		{Trackers: []*Tracker{deep}},
+	})
+	trackers.mu.Lock()
+	trackers.active = true
+	due := trackers.anyDueLocked(now)
+	trackers.mu.Unlock()
+
+	require.False(t, due, "deep tier must not drive a round past an alive throttled tier")
+	next, ok := trackers.earliestNextAnnounce()
+	require.True(t, ok)
+	require.WithinDuration(t, middle.NextAnnounce, next, time.Second)
+	require.False(t, next.Before(now), "loop must not arm on the unreachable deep tier")
+
+	require.False(t, trackers.runDueRound(), "no empty round should be dispatched")
+	select {
+	case req := <-requests:
+		t.Fatalf("unexpected announce: %s", req.URL)
+	case <-time.After(50 * time.Millisecond):
+	}
+}
+
+// TestDeepTierDrivesWhenEarlierTiersAreInBackoff verifies the other half of
+// the rule: once every earlier tier is in failure backoff, a deeper tier's
+// NextAnnounce may drive the round again.
+func TestDeepTierDrivesWhenEarlierTiersAreInBackoff(t *testing.T) {
+	trackers := New(context.Background(), Config{})
+	now := time.Now()
+	first := &Tracker{URL: "http://tracker.test/first", failedCount: 2, NextAnnounce: now.Add(time.Hour)}
+	second := &Tracker{URL: "http://tracker.test/second", failedCount: 3, NextAnnounce: now.Add(2 * time.Hour)}
+	deep := &Tracker{URL: "http://tracker.test/deep", failedCount: 1, NextAnnounce: now.Add(-time.Second)}
+	trackers.SetTiers([]TrackerTier{
+		{Trackers: []*Tracker{first}},
+		{Trackers: []*Tracker{second}},
+		{Trackers: []*Tracker{deep}},
+	})
+	trackers.mu.Lock()
+	trackers.active = true
+	due := trackers.anyDueLocked(now)
+	trackers.mu.Unlock()
+
+	require.True(t, due)
+	next, ok := trackers.earliestNextAnnounce()
+	require.True(t, ok)
+	require.Equal(t, deep.NextAnnounce, next)
+}
+
+// TestShutdownConcurrentWithReplace exercises the URL snapshot in Shutdown
+// while Replace rewrites the same tracker.
+func TestShutdownConcurrentWithReplace(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	trackers := newTestTrackers(ctx, roundTripperFunc(func(req *http.Request) (*http.Response, error) {
+		return successResponse(req), nil
+	}))
+	tr := &Tracker{URL: "http://tracker.test/old"}
+	tr.everAttempted.Store(true)
+	trackers.SetTiers([]TrackerTier{{Trackers: []*Tracker{tr}}})
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		trackers.Shutdown()
+	}()
+	go func() {
+		defer wg.Done()
+		trackers.Replace(map[string]string{"http://tracker.test/old": "http://tracker.test/new"})
+	}()
+	wg.Wait()
+}
+
 func TestReplaceResetsFailureBackoff(t *testing.T) {
 	trackers := New(context.Background(), Config{})
 	tr := &Tracker{
@@ -447,6 +541,9 @@ func TestReplaceResetsFailureBackoff(t *testing.T) {
 		Err:              errors.New("boom"),
 		FailureMessage:   "down",
 		failedCount:      5,
+		LastAnnounceTime: time.Now().Add(-time.Hour),
+		Interval:         time.Hour,
+		PeerCount:        10,
 		NextAnnounce:     time.Now().Add(24 * time.Hour),
 		EarliestAnnounce: time.Now().Add(time.Hour),
 	}
@@ -461,6 +558,9 @@ func TestReplaceResetsFailureBackoff(t *testing.T) {
 	assert.Zero(t, tr.failedCount)
 	assert.Nil(t, tr.Err)
 	assert.Empty(t, tr.FailureMessage)
+	assert.True(t, tr.LastAnnounceTime.IsZero())
+	assert.Zero(t, tr.Interval)
+	assert.Zero(t, tr.PeerCount)
 	assert.True(t, tr.EarliestAnnounce.IsZero())
 	assert.WithinDuration(t, time.Now(), tr.NextAnnounce, time.Second)
 }
@@ -488,6 +588,35 @@ func TestReplaceDuringInflightAnnounce(t *testing.T) {
 	<-done
 
 	assert.Equal(t, "http://tracker.test/new", tr.URL)
+}
+
+// TestApplyAnnounceResultDoesNotBlockAfterCancel verifies that a full peers
+// channel cannot wedge the round goroutine after the download context is
+// cancelled.
+func TestApplyAnnounceResultDoesNotBlockAfterCancel(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	peersCh := make(chan []DiscoveredPeer, 1)
+	peersCh <- nil
+	cancel()
+
+	trackers := New(ctx, Config{PeersCh: peersCh})
+	tr := &Tracker{URL: "http://tracker.test/announce"}
+	trackers.SetTiers([]TrackerTier{{Trackers: []*Tracker{tr}}})
+
+	done := make(chan struct{})
+	go func() {
+		trackers.applyAnnounceResult(tr, AnnounceResponse{
+			Interval: 30 * time.Minute,
+			Peers:    []netip.AddrPort{netip.MustParseAddrPort("1.2.3.4:5678")},
+		})
+		close(done)
+	}()
+
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("applyAnnounceResult blocked on a full peers channel after cancellation")
+	}
 }
 
 func TestLifecycleEventsCoalesceToLatestState(t *testing.T) {

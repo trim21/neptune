@@ -46,9 +46,10 @@ announce 按 tier 分组（`announce-list`，tier 内顺序在加载时洗牌）
 - tier 内存在因上次成功而处于节流期（`NextAnnounce`/`EarliestAnnounce` 未到）的 tracker
   → 整轮停止，不推进：该 tier 仍然活着，只是安静，backup 不应被激活。仅处于失败退避
   的 tracker 不视为 tier alive，它不会阻止轮推进到下一 tier。
-- 常规轮的调度由首个非空 tier 驱动；当该 tier 的全部 tracker 都处于失败退避时，backup
-  tier 的 `NextAnnounce` 也可以驱动普通轮，避免 backup 的 announce 节奏被主 tier 的
-  退避拖慢。
+- 常规轮按 tier 顺序扫描，并在第一个仍有非失败退避 tracker 的 tier 截止：该 tier 及其
+  之前 tier 的已到期 `NextAnnounce` 可以驱动普通轮；更深 tier 的 `NextAnnounce` 不单独
+  驱动调度，也不作为 timer 的唤醒时间，避免轮在到达该 tier 前就停止而形成空转。第一个
+  tier 全部处于失败退避时，继续向后寻找可驱动的 tier。
 - 成功的 tracker 被移到其 tier 的前端（BEP 12：成功连接移到 tier 前端）。
 
 由此，backup tier 只在主 tier 整体不可达时被启用；主 tier 恢复后（其 tracker 在
@@ -93,8 +94,8 @@ announce 按 tier 分组（`announce-list`，tier 内顺序在加载时洗牌）
 ### `Run()` 和 `Shutdown()`
 
 - `Run` 持有唯一的 timer loop，按组级调度状态唤醒：待处理事件立即执行，否则按最早的
-  `NextAnnounce`（主 tier 存活时只看主 tier；主 tier 全部处于失败退避时包含 backup
-  tier）或错峰 `pendingAt` 唤醒。
+  `NextAnnounce`（只扫描到第一个仍有非失败退避 tracker 的 tier）或错峰 `pendingAt`
+  唤醒。
 - `Shutdown` 停止后续调度，并直接对每个曾经发出过请求的 tracker 同步发送 `stopped`——
   包括请求 in-flight 的 tracker；传输错误记录到 tracker，in-flight 请求并发完成，因链
   已设为 inactive 且 pending 已清空，不会续约。
@@ -208,8 +209,10 @@ tracker，且不会超过 24h。任何没有传输错误、也没有 `failure re
 轮派发时 pending 状态已被消费。处于失败退避的 tracker 不会让主 tier 看起来还活着，
 因此 backup tier 的 announce 节奏不再被主 tier 的退避拖慢。
 
-`Replace`（tracker URL 变更）会清空该 tracker 的失败计数和错误信息，并在链 active 时
-把 `NextAnnounce` 设为当前时间，让新 URL 立即参与下一轮，而不是继承旧 URL 的退避。
+`Replace`（tracker URL 变更）会清空该 tracker 的失败计数、错误信息、上次 announce 时间、
+interval 和 peer 数，并在链 active 时把 `NextAnnounce` 设为当前时间，让新 URL 立即参与
+下一轮，而不是继承旧 URL 的状态。若改名时仍有发往旧 URL 的请求在飞，其响应随后到达会
+把 `NextAnnounce` 覆盖为新的 interval，新 URL 的首次 announce 会因此延迟，属可接受误差。
 
 ## Event 语义
 
@@ -231,7 +234,7 @@ tracker，且不会超过 24h。任何没有传输错误、也没有 `failure re
   `completed`。
 - 对已有 seed 做手动 recheck，不得发送 `completed`。
 - partial download 进入 Seeding 也不得发送 `completed`。
-- `completed` 是组级 latch，优先于 `started/stopped`；随轮发送，轮全部失败时不重发。
+- `completed` 是组级 latch，优先于 `started/stopped`；随轮发送一次，失败不重发。
 - 错峰 `started` 尚未发出时收到 `completed`，`started` 的派发时间提前到当前时间，
   保持 `completed` 先于 `started` 的 wire 顺序。
 
@@ -314,6 +317,7 @@ trackerStagger = totalResumeDownloads / 2 seconds
 - tier 内存在因成功响应而节流（未到期）的 tracker 时，普通轮是否整轮停止；仅处于
   失败退避的 tracker 是否不会阻止推进到 backup。
 - 主 tier 全部处于失败退避时，backup tier 的 `NextAnnounce` 是否能驱动普通轮。
+- 中间 tier 存活但节流时，更深 tier 的过期 `NextAnnounce` 是否不会驱动轮或唤醒 timer。
 - 连续失败是否按「失败退避」线性增长并在 24h 封顶，成功响应是否重置失败计数。
 - `failure reason` 是否计入失败退避和 tier 失败判定。
 - Replace 是否清除失败退避并让新 URL 立即到期。
