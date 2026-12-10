@@ -270,20 +270,21 @@ func TestJitterIntervalClampsToMinDelta(t *testing.T) {
 }
 
 func TestFailureBackoffInterval(t *testing.T) {
-	cases := []struct {
+	for _, c := range []struct {
 		failures int32
 		want     time.Duration
 	}{
 		{1, time.Hour},
 		{2, time.Hour + 30*time.Minute},
 		{3, 2 * time.Hour},
-		{47, 24 * time.Hour},
-		{48, 24 * time.Hour},
-		{1000, 24 * time.Hour},
+	} {
+		got := failureBackoffInterval(c.failures)
+		assert.GreaterOrEqual(t, got, c.want-failureBackoffJitter, "failures=%d", c.failures)
+		assert.LessOrEqual(t, got, c.want+failureBackoffJitter, "failures=%d", c.failures)
 	}
 
-	for _, c := range cases {
-		assert.Equal(t, c.want, failureBackoffInterval(c.failures), "failures=%d", c.failures)
+	for _, failures := range []int32{47, 48, 1000} {
+		assert.Equal(t, failureBackoffMax, failureBackoffInterval(failures), "failures=%d", failures)
 	}
 }
 
@@ -294,11 +295,11 @@ func TestApplyAnnounceResultFailureBackoff(t *testing.T) {
 
 	trackers.applyAnnounceResult(tr, AnnounceResponse{Err: errors.New("boom")})
 	assert.EqualValues(t, 1, tr.failedCount)
-	assert.Equal(t, time.Hour, tr.Interval)
+	assert.InDelta(t, float64(time.Hour), float64(tr.Interval), float64(failureBackoffJitter))
 
 	trackers.applyAnnounceResult(tr, AnnounceResponse{Err: errors.New("boom")})
 	assert.EqualValues(t, 2, tr.failedCount)
-	assert.Equal(t, time.Hour+30*time.Minute, tr.Interval)
+	assert.InDelta(t, float64(time.Hour+30*time.Minute), float64(tr.Interval), float64(failureBackoffJitter))
 
 	interval := 30 * time.Minute
 	trackers.applyAnnounceResult(tr, AnnounceResponse{Interval: interval})
@@ -306,6 +307,187 @@ func TestApplyAnnounceResultFailureBackoff(t *testing.T) {
 	assert.Nil(t, tr.Err)
 	assert.GreaterOrEqual(t, tr.Interval, interval)
 	assert.LessOrEqual(t, tr.Interval, time.Duration(1.15*float64(interval)))
+}
+
+func TestFailureReasonTriggersBackoffAndFailover(t *testing.T) {
+	backupHits := atomic.NewInt32(0)
+	trackers := newTestTrackers(context.Background(), roundTripperFunc(func(req *http.Request) (*http.Response, error) {
+		if strings.Contains(req.URL.String(), "tracker.test/backup") {
+			backupHits.Inc()
+			return successResponse(req), nil
+		}
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     make(http.Header),
+			Body:       io.NopCloser(strings.NewReader("d14:failure reason12:unregisterede")),
+			Request:    req,
+		}, nil
+	}))
+	primary := &Tracker{URL: "http://tracker.test/primary", NextAnnounce: time.Now().Add(-time.Second)}
+	backup := &Tracker{URL: "http://tracker.test/backup"}
+	trackers.SetTiers([]TrackerTier{
+		{Trackers: []*Tracker{primary}},
+		{Trackers: []*Tracker{backup}},
+	})
+
+	trackers.attemptTiers("", false)
+
+	assert.Equal(t, int32(1), backupHits.Load(), "failure reason must advance to the backup tier")
+	assert.EqualValues(t, 1, primary.failedCount)
+	assert.Equal(t, "unregistered", primary.FailureMessage)
+	assert.InDelta(t, float64(time.Hour), float64(primary.Interval), float64(failureBackoffJitter))
+}
+
+func TestTierFailoverSkipsFailureBackoffTracker(t *testing.T) {
+	backupHits := atomic.NewInt32(0)
+	trackers := newTestTrackers(context.Background(), roundTripperFunc(func(req *http.Request) (*http.Response, error) {
+		if strings.Contains(req.URL.String(), "tracker.test/backup") {
+			backupHits.Inc()
+			return successResponse(req), nil
+		}
+		return nil, errors.New("connection refused")
+	}))
+	backingOff := &Tracker{
+		URL:          "http://tracker.test/backing-off",
+		failedCount:  3,
+		NextAnnounce: time.Now().Add(24 * time.Hour),
+	}
+	primary := &Tracker{
+		URL:          "http://tracker.test/primary",
+		NextAnnounce: time.Now().Add(-time.Second),
+	}
+	backup := &Tracker{URL: "http://tracker.test/backup"}
+	trackers.SetTiers([]TrackerTier{
+		{Trackers: []*Tracker{backingOff, primary}},
+		{Trackers: []*Tracker{backup}},
+	})
+
+	trackers.attemptTiers("", false)
+
+	assert.Equal(t, int32(1), backupHits.Load(), "a tracker in failure backoff must not keep the round in its tier")
+	assert.EqualValues(t, 3, backingOff.failedCount, "backing-off tracker must not be attempted")
+	assert.EqualValues(t, 1, primary.failedCount)
+}
+
+func TestTierFailoverBlockedByAliveThrottledTracker(t *testing.T) {
+	backupHits := atomic.NewInt32(0)
+	trackers := newTestTrackers(context.Background(), roundTripperFunc(func(req *http.Request) (*http.Response, error) {
+		if strings.Contains(req.URL.String(), "tracker.test/backup") {
+			backupHits.Inc()
+			return successResponse(req), nil
+		}
+		return nil, errors.New("connection refused")
+	}))
+	alive := &Tracker{
+		URL:          "http://tracker.test/alive",
+		NextAnnounce: time.Now().Add(time.Minute),
+	}
+	dead := &Tracker{
+		URL:          "http://tracker.test/dead",
+		NextAnnounce: time.Now().Add(-time.Second),
+	}
+	backup := &Tracker{URL: "http://tracker.test/backup"}
+	trackers.SetTiers([]TrackerTier{
+		{Trackers: []*Tracker{alive, dead}},
+		{Trackers: []*Tracker{backup}},
+	})
+
+	trackers.attemptTiers("", false)
+
+	assert.Zero(t, backupHits.Load(), "a success-throttled tracker means the tier is still alive")
+	assert.EqualValues(t, 1, dead.failedCount)
+}
+
+func TestBackupDrivesRoundWhenPrimaryInFailureBackoff(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	requests := make(chan *http.Request, 1)
+	trackers := newTestTrackers(ctx, roundTripperFunc(func(req *http.Request) (*http.Response, error) {
+		requests <- req
+		return successResponse(req), nil
+	}))
+	primary := &Tracker{
+		URL:          "http://tracker.test/primary",
+		failedCount:  2,
+		NextAnnounce: time.Now().Add(24 * time.Hour),
+	}
+	backup := &Tracker{
+		URL:          "http://tracker.test/backup",
+		NextAnnounce: time.Now().Add(75 * time.Millisecond),
+	}
+	trackers.SetTiers([]TrackerTier{
+		{Trackers: []*Tracker{primary}},
+		{Trackers: []*Tracker{backup}},
+	})
+	trackers.mu.Lock()
+	trackers.active = true
+	trackers.mu.Unlock()
+
+	done := make(chan struct{})
+	go func() {
+		trackers.Run()
+		close(done)
+	}()
+	defer func() {
+		cancel()
+		<-done
+	}()
+
+	select {
+	case req := <-requests:
+		assert.Contains(t, req.URL.String(), "tracker.test/backup")
+	case <-time.After(time.Second):
+		t.Fatal("backup NextAnnounce did not drive a round while the primary was in failure backoff")
+	}
+}
+
+func TestReplaceResetsFailureBackoff(t *testing.T) {
+	trackers := New(context.Background(), Config{})
+	tr := &Tracker{
+		URL:              "http://tracker.test/old",
+		Err:              errors.New("boom"),
+		FailureMessage:   "down",
+		failedCount:      5,
+		NextAnnounce:     time.Now().Add(24 * time.Hour),
+		EarliestAnnounce: time.Now().Add(time.Hour),
+	}
+	trackers.SetTiers([]TrackerTier{{Trackers: []*Tracker{tr}}})
+	trackers.mu.Lock()
+	trackers.active = true
+	trackers.mu.Unlock()
+
+	trackers.Replace(map[string]string{"http://tracker.test/old": "http://tracker.test/new"})
+
+	assert.Equal(t, "http://tracker.test/new", tr.URL)
+	assert.Zero(t, tr.failedCount)
+	assert.Nil(t, tr.Err)
+	assert.Empty(t, tr.FailureMessage)
+	assert.True(t, tr.EarliestAnnounce.IsZero())
+	assert.WithinDuration(t, time.Now(), tr.NextAnnounce, time.Second)
+}
+
+func TestReplaceDuringInflightAnnounce(t *testing.T) {
+	started := make(chan struct{})
+	release := make(chan struct{})
+	trackers := newTestTrackers(context.Background(), roundTripperFunc(func(req *http.Request) (*http.Response, error) {
+		close(started)
+		<-release
+		return successResponse(req), nil
+	}))
+	tr := &Tracker{URL: "http://tracker.test/old"}
+	trackers.SetTiers([]TrackerTier{{Trackers: []*Tracker{tr}}})
+
+	done := make(chan struct{})
+	go func() {
+		trackers.attemptTiers("", false)
+		close(done)
+	}()
+
+	<-started
+	trackers.Replace(map[string]string{"http://tracker.test/old": "http://tracker.test/new"})
+	close(release)
+	<-done
+
+	assert.Equal(t, "http://tracker.test/new", tr.URL)
 }
 
 func TestLifecycleEventsCoalesceToLatestState(t *testing.T) {

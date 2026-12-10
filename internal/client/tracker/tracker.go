@@ -438,6 +438,15 @@ func (t *Trackers) Replace(replacements map[string]string) {
 					t.Leechers.Store(newURL, l)
 				}
 				tr.URL = newURL
+				tr.Err = nil
+				tr.FailureMessage = ""
+				tr.failedCount = 0
+				tr.EarliestAnnounce = time.Time{}
+				if t.active {
+					tr.NextAnnounce = time.Now()
+				} else {
+					tr.NextAnnounce = time.Time{}
+				}
 			}
 		}
 	}
@@ -629,18 +638,39 @@ func (t *Trackers) runDueRound() bool {
 	return false
 }
 
-// anyDueLocked reports whether a regular round has work to do: some tracker in
-// the first non-empty tier is due. The leading tier drives the regular rhythm;
-// backup tiers are only reached through the failover path inside a round, so
-// their expiry alone never starts one (otherwise a quiet-but-alive leading
-// tier would spin empty rounds).
+// anyDueLocked reports whether a regular round has work to do. The first
+// non-empty tier normally drives the regular rhythm; backup tiers are only
+// reached through the failover path inside a round. When every tracker in that
+// leading tier is in failure backoff, backup tiers may drive the round too,
+// otherwise their announce interval would be held hostage by the failed
+// primary's backoff.
 func (t *Trackers) anyDueLocked(now time.Time) bool {
+	alive := t.leadingTierAliveLocked()
 	for _, tier := range t.tiers {
 		if len(tier.Trackers) == 0 {
 			continue
 		}
 		for _, tr := range tier.Trackers {
 			if !tr.NextAnnounce.IsZero() && !now.Before(tr.NextAnnounce) {
+				return true
+			}
+		}
+		if alive {
+			return false
+		}
+	}
+	return false
+}
+
+// leadingTierAliveLocked reports whether the first non-empty tier still has a
+// tracker outside failure backoff. Caller must hold t.mu.
+func (t *Trackers) leadingTierAliveLocked() bool {
+	for _, tier := range t.tiers {
+		if len(tier.Trackers) == 0 {
+			continue
+		}
+		for _, tr := range tier.Trackers {
+			if tr.failedCount == 0 {
 				return true
 			}
 		}
@@ -654,8 +684,8 @@ func (t *Trackers) anyDueLocked(now time.Time) bool {
 // inactive chain only wakes for pending events: a stopped round leaves the
 // trackers' NextAnnounce untouched, and arming the timer on that expired time
 // would make the loop fire immediately on every iteration. Backup tier times
-// are excluded: they are only reached through the failover path inside a
-// round, so they must not wake the loop on their own.
+// are excluded while the leading tier is alive; when it is entirely in failure
+// backoff, they drive the loop so the backup keeps its own interval.
 func (t *Trackers) earliestNextAnnounce() (time.Time, bool) {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
@@ -690,6 +720,7 @@ func (t *Trackers) earliestNextAnnounce() (time.Time, bool) {
 		// gates them on active, so only the timer has to skip the tier times.
 		return next, ok
 	}
+	alive := t.leadingTierAliveLocked()
 	for _, tier := range t.tiers {
 		if len(tier.Trackers) == 0 {
 			continue
@@ -697,7 +728,9 @@ func (t *Trackers) earliestNextAnnounce() (time.Time, bool) {
 		for _, tr := range tier.Trackers {
 			consider(tr.NextAnnounce)
 		}
-		break
+		if alive {
+			break
+		}
 	}
 	return next, ok
 }
@@ -752,27 +785,47 @@ func (t *Trackers) attemptTiers(event AnnounceEvent, useEarliest bool) {
 			skipped bool
 		}
 		attempts := make([]attempt, len(tier.Trackers))
-		var wg sync.WaitGroup
-		skippedAny := false
+		urls := make([]string, len(tier.Trackers))
+		skippedAlive := false
+
+		// Read scheduling fields and URLs under the lock: Replace can rewrite
+		// them while the round is being prepared.
+		t.mu.RLock()
 		for j, tr := range tier.Trackers {
-			if event == "" {
-				if useEarliest {
-					if now.Before(tr.EarliestAnnounce) {
-						attempts[j].skipped = true
-						skippedAny = true
-						continue
-					}
-				} else if !tr.NextAnnounce.IsZero() && now.Before(tr.NextAnnounce) {
-					attempts[j].skipped = true
-					skippedAny = true
-					continue
-				}
+			urls[j] = tr.URL
+			if event != "" {
+				continue
+			}
+			throttled := false
+			if useEarliest {
+				throttled = now.Before(tr.EarliestAnnounce)
+			} else {
+				throttled = !tr.NextAnnounce.IsZero() && now.Before(tr.NextAnnounce)
+			}
+			if !throttled {
+				continue
+			}
+			attempts[j].skipped = true
+			// Only a tracker throttled after a success means the tier is
+			// alive. One in failure backoff is not a reason to stay in this
+			// tier, otherwise a dead primary would also starve the backup
+			// tiers.
+			if tr.failedCount == 0 {
+				skippedAlive = true
+			}
+		}
+		t.mu.RUnlock()
+
+		var wg sync.WaitGroup
+		for j, tr := range tier.Trackers {
+			if attempts[j].skipped {
+				continue
 			}
 			wg.Add(1)
 			go func(j int, tr *Tracker) {
 				defer wg.Done()
 				tr.everAttempted.Store(true)
-				attempts[j].resp = t.announceHTTP(tr, event)
+				attempts[j].resp = t.announceHTTP(urls[j], event)
 			}(j, tr)
 		}
 		wg.Wait()
@@ -783,7 +836,7 @@ func (t *Trackers) attemptTiers(event AnnounceEvent, useEarliest bool) {
 				continue
 			}
 			t.applyAnnounceResult(tr, attempts[j].resp)
-			if attempts[j].resp.Err == nil && best == nil {
+			if attempts[j].resp.Err == nil && attempts[j].resp.FailedReason == "" && best == nil {
 				best = tr
 			}
 		}
@@ -795,9 +848,10 @@ func (t *Trackers) attemptTiers(event AnnounceEvent, useEarliest bool) {
 			t.mu.Unlock()
 			return
 		}
-		if skippedAny {
-			// Some tracker in this tier is still within its interval: the
-			// tier is alive but quiet, so do not fall through to backups.
+		if skippedAlive {
+			// A tracker in this tier is throttled by a successful announce's
+			// interval: the tier is alive but quiet, so do not fall through to
+			// backups.
 			return
 		}
 	}
@@ -830,7 +884,7 @@ func (t *Trackers) applyAnnounceResult(tr *Tracker, r AnnounceResponse) {
 	}
 	tr.LastAnnounceTime = now
 	tr.FailureMessage = r.FailedReason
-	if r.Err != nil {
+	if r.Err != nil || r.FailedReason != "" {
 		tr.failedCount++
 		tr.Interval = failureBackoffInterval(tr.failedCount)
 		tr.NextAnnounce = now.Add(tr.Interval)
@@ -848,17 +902,18 @@ func (t *Trackers) applyAnnounceResult(tr *Tracker, r AnnounceResponse) {
 	tr.NextAnnounce = now.Add(interval)
 	tr.Err = nil
 	tr.PeerCount = len(r.Peers)
+	url := tr.URL
 	t.SetError(tr)
 	t.mu.Unlock()
 
 	if r.Seeders > 0 {
-		t.Seeds.Store(tr.URL, r.Seeders)
+		t.Seeds.Store(url, r.Seeders)
 	}
 	// Store leecher counts whenever the tracker explicitly reported an
 	// "incomplete" field (including zero). Only explicit reports are stored so
 	// callers can distinguish "swarm has no leechers" from "no data yet".
 	if r.LeechersKnown {
-		t.Leechers.Store(tr.URL, r.Leechers)
+		t.Leechers.Store(url, r.Leechers)
 	}
 
 	r.Peers = lo.Uniq(r.Peers)
@@ -886,30 +941,34 @@ func (t *Trackers) containsTrackerLocked(tr *Tracker) bool {
 // request. Trackers that never announced (untouched backups) have no record
 // on the tracker side and are skipped.
 func (t *Trackers) announceStopped() {
+	type stoppedTracker struct {
+		tr  *Tracker
+		url string
+	}
 	t.mu.RLock()
-	var trackers []*Tracker
+	var trackers []stoppedTracker
 	for _, tier := range t.tiers {
 		for _, tr := range tier.Trackers {
 			if tr.everAttempted.Load() {
-				trackers = append(trackers, tr)
+				trackers = append(trackers, stoppedTracker{tr: tr, url: tr.URL})
 			}
 		}
 	}
 	t.mu.RUnlock()
 
 	var wg sync.WaitGroup
-	for _, tr := range trackers {
+	for _, item := range trackers {
 		wg.Add(1)
-		go func(tr *Tracker) {
+		go func(item stoppedTracker) {
 			defer wg.Done()
-			_, err := t.announceReqWithSem(t.ctx, EventStopped, tr.URL, 15*time.Second)
+			_, err := t.announceReqWithSem(t.ctx, EventStopped, item.url, 15*time.Second)
 			if err != nil {
 				t.mu.Lock()
-				tr.Err = err
-				t.SetError(tr)
+				item.tr.Err = err
+				t.SetError(item.tr)
 				t.mu.Unlock()
 			}
-		}(tr)
+		}(item)
 	}
 	wg.Wait()
 }
@@ -924,12 +983,18 @@ const (
 	failureBackoffInitial   = time.Hour
 	failureBackoffStep      = 30 * time.Minute
 	failureBackoffMax       = 24 * time.Hour
+	failureBackoffJitter    = 2 * time.Minute
 )
 
 // failureBackoffInterval returns the retry interval after n consecutive failed
-// announces: 1h, 1h30m, 2h, ... capped at 24h.
+// announces: 1h, 1h30m, 2h, ... capped at 24h. The small jitter desynchronizes
+// trackers that started failing at the same instant.
 func failureBackoffInterval(n int32) time.Duration {
-	return min(failureBackoffInitial+time.Duration(n-1)*failureBackoffStep, failureBackoffMax)
+	base := failureBackoffInitial + time.Duration(n-1)*failureBackoffStep
+	if base >= failureBackoffMax {
+		return failureBackoffMax
+	}
+	return base + time.Duration(rand.Int64N(int64(2*failureBackoffJitter))) - failureBackoffJitter
 }
 
 // computeIntervals derives the per-tracker announce interval and min interval
@@ -971,8 +1036,8 @@ func jitterInterval(interval, minDelta time.Duration) time.Duration {
 	return jittered
 }
 
-func (t *Trackers) announceHTTP(tr *Tracker, event AnnounceEvent) AnnounceResponse {
-	resp, err := t.announceReqWithSem(t.ctx, event, tr.URL, 15*time.Second)
+func (t *Trackers) announceHTTP(url string, event AnnounceEvent) AnnounceResponse {
+	resp, err := t.announceReqWithSem(t.ctx, event, url, 15*time.Second)
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) {
 			return AnnounceResponse{Err: errors.New("http request timeout")}

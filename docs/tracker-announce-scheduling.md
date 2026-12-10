@@ -43,8 +43,12 @@ announce 按 tier 分组（`announce-list`，tier 内顺序在加载时洗牌）
 - 轮从 tier 0 开始；tier 内所有可尝试的 tracker **并行**发请求。
 - tier 内至少一个成功 → 轮结束，backup tier 不被尝试。
 - tier 内所有 tracker 都被尝试且全部失败 → 推进到下一 tier（backup 首次启用）。
-- tier 内存在处于节流期（`NextAnnounce`/`EarliestAnnounce` 未到）的 tracker → 整轮
-  停止，不推进：该 tier 仍然活着，只是安静，backup 不应被激活。
+- tier 内存在因上次成功而处于节流期（`NextAnnounce`/`EarliestAnnounce` 未到）的 tracker
+  → 整轮停止，不推进：该 tier 仍然活着，只是安静，backup 不应被激活。仅处于失败退避
+  的 tracker 不视为 tier alive，它不会阻止轮推进到下一 tier。
+- 常规轮的调度由首个非空 tier 驱动；当该 tier 的全部 tracker 都处于失败退避时，backup
+  tier 的 `NextAnnounce` 也可以驱动普通轮，避免 backup 的 announce 节奏被主 tier 的
+  退避拖慢。
 - 成功的 tracker 被移到其 tier 的前端（BEP 12：成功连接移到 tier 前端）。
 
 由此，backup tier 只在主 tier 整体不可达时被启用；主 tier 恢复后（其 tracker 在
@@ -89,7 +93,8 @@ announce 按 tier 分组（`announce-list`，tier 内顺序在加载时洗牌）
 ### `Run()` 和 `Shutdown()`
 
 - `Run` 持有唯一的 timer loop，按组级调度状态唤醒：待处理事件立即执行，否则按最早的
-  `NextAnnounce`（或错峰 `pendingAt`）唤醒。
+  `NextAnnounce`（主 tier 存活时只看主 tier；主 tier 全部处于失败退避时包含 backup
+  tier）或错峰 `pendingAt` 唤醒。
 - `Shutdown` 停止后续调度，并直接对每个曾经发出过请求的 tracker 同步发送 `stopped`——
   包括请求 in-flight 的 tracker；传输错误记录到 tracker，in-flight 请求并发完成，因链
   已设为 inactive 且 pending 已清空，不会续约。
@@ -163,7 +168,8 @@ Start / Announce / NextAnnounce 到期
 规则：
 
 1. 事件轮（`started`/`completed`）不节流：尝试当前 tier 的所有 tracker。普通轮
-   （周期/reannounce）只尝试达到节流时间的 tracker；未到期的 tracker 使整轮停止。
+   （周期/reannounce）只尝试达到节流时间的 tracker；因成功响应而节流的未到期 tracker
+   使整轮停止，仅处于失败退避的 tracker 不阻止降级。
 2. response 更新 `LastAnnounceTime`、`EarliestAnnounce`、`NextAnnounce`、`Interval`、
    错误和 swarm 统计；成功时该 tracker 移到所在 tier 前端，并按「失败退避」重置或
    推进失败计数。
@@ -177,24 +183,33 @@ Start / Announce / NextAnnounce 到期
 
 ## 失败退避
 
-失败（HTTP 错误、15 秒超时、非 bencode 响应、peers 解析失败）不立即重试，也不使用
-指数退避。每个 tracker 独立维护连续失败次数 `failedCount`，下一次普通轮的时间为：
+失败（HTTP 错误、15 秒超时、非 bencode 响应、peers 解析失败、bencode `failure reason`）
+不立即重试，也不使用指数退避。每个 tracker 独立维护连续失败次数 `failedCount`，下一次
+普通轮的基础时间为：
 
 ```text
-NextAnnounce = 失败时刻 + min(1h + (failedCount - 1) * 30min, 24h)
+base = min(1h + (failedCount - 1) * 30min, 24h)
+NextAnnounce = 失败时刻 + base ± 2min（封顶档精确为 24h，不加抖动）
 ```
 
-即 1h、1h30m、2h……每次失败增加 30 分钟，24 小时封顶。任何成功响应（`Err == nil`）
-把 `failedCount` 清零；失败响应里携带的 `interval` 不参与退避计算。失败轮同样更新
+即 1h、1h30m、2h……每次失败增加 30 分钟，24 小时封顶。抖动用于打散同时开始失败的
+tracker，且不会超过 24h。任何没有传输错误、也没有 `failure reason` 的响应把
+`failedCount` 清零；失败响应里携带的 `interval` 不参与退避计算。失败轮同样更新
 `LastAnnounceTime` 和 `NextAnnounce`，错误写入 tracker 的错误信息，但不影响下载状态，
 也不清空已有的 peer。
+
+`failure reason` 同时被视为本轮失败：该 tracker 不参与"tier 成功"的判定，轮会继续
+尝试 backup tier。它仍会把失败文本记录到 tracker 的错误信息里。
 
 失败轮的 `EarliestAnnounce` 仍按默认 30 分钟的 min interval 设置，因此手动
 `Reannounce` 不会被 24 小时退避完全阻断。
 
 生命周期事件轮（`started`/`completed`）失败同样计入 `failedCount`，但事件本身不补发：
-轮派发时 pending 状态已被消费。backup tier 只在主 tier 整体失败的轮内被尝试，所以
-主 tier 退避到 24h 后，backup 的实际 announce 频率也由主 tier 的退避节奏决定。
+轮派发时 pending 状态已被消费。处于失败退避的 tracker 不会让主 tier 看起来还活着，
+因此 backup tier 的 announce 节奏不再被主 tier 的退避拖慢。
+
+`Replace`（tracker URL 变更）会清空该 tracker 的失败计数和错误信息，并在链 active 时
+把 `NextAnnounce` 设为当前时间，让新 URL 立即参与下一轮，而不是继承旧 URL 的退避。
 
 ## Event 语义
 
@@ -281,7 +296,7 @@ trackerStagger = totalResumeDownloads / 2 seconds
 - Remove 可以让 in-flight 请求自然完成，但被移除的 tracker 不得再次续约，其 late
   response 的所有副作用（swarm 统计、错误、peer）都会被丢弃。
 - Replace 期间 in-flight 的旧 URL response 的统计副作用按新 URL 归属，属可接受的有
-  限误差；链的续约仍受「轮执行规则」约束。
+  限误差；Replace 会重置失败退避并让新 URL 立即到期，链的续约仍受「轮执行规则」约束。
 - 不为消除这些有限竞态引入跨 Download/tracker 锁、barrier 或事务。
 - `Trackers.mu` 保护 tiers、active 和调度字段；`everAttempted` 原子访问。
 - 轮执行期间持有 tier 列表的深拷贝，Remove/Replace 并发安全。
@@ -296,7 +311,12 @@ trackerStagger = totalResumeDownloads / 2 seconds
   API，造成遗漏。
 - 是否出现 tracker 外部的 pending map 或 Download 侧 tracker 调度状态。
 - 普通轮是否按 tier 顺序尝试：主 tier 成功即停，backup 只在主 tier 整体失败时启用。
-- tier 内存在节流中（未到期）的 tracker 时，普通轮是否整轮停止而不是推进到 backup。
+- tier 内存在因成功响应而节流（未到期）的 tracker 时，普通轮是否整轮停止；仅处于
+  失败退避的 tracker 是否不会阻止推进到 backup。
+- 主 tier 全部处于失败退避时，backup tier 的 `NextAnnounce` 是否能驱动普通轮。
+- 连续失败是否按「失败退避」线性增长并在 24h 封顶，成功响应是否重置失败计数。
+- `failure reason` 是否计入失败退避和 tier 失败判定。
+- Replace 是否清除失败退避并让新 URL 立即到期。
 - 事件轮（`started`/`completed`）是否不节流；backup 首次启用是否收到 `started`。
 - 轮 in-flight 时，`completed` 是否保留且 `started/stopped` 是否收敛为最新状态。
 - 普通 announce 是否不会替换或越过 pending 的生命周期事件。
