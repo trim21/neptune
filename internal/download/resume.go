@@ -4,6 +4,7 @@
 package download
 
 import (
+	"maps"
 	"slices"
 	"time"
 
@@ -38,8 +39,8 @@ func (d *Download) resumeRecord() *store.Resume {
 		Downloaded:         d.downloaded.Load(),
 		Uploaded:           d.uploaded.Load(),
 		Corrupted:          d.corrupted.Load(),
-		Tags:               d.s.tags,
-		Custom:             d.s.custom,
+		Tags:               slices.Clone(d.s.tags),
+		Custom:             maps.Clone(d.s.custom),
 		State:              normalizeResumeState(d.GetState()),
 		InfoHash:           d.info.Hash.Hex(),
 		Bitfield:           d.completedBm.Bitfield(),
