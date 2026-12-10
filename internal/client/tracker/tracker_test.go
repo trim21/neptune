@@ -269,6 +269,45 @@ func TestJitterIntervalClampsToMinDelta(t *testing.T) {
 	}
 }
 
+func TestFailureBackoffInterval(t *testing.T) {
+	cases := []struct {
+		failures int32
+		want     time.Duration
+	}{
+		{1, time.Hour},
+		{2, time.Hour + 30*time.Minute},
+		{3, 2 * time.Hour},
+		{47, 24 * time.Hour},
+		{48, 24 * time.Hour},
+		{1000, 24 * time.Hour},
+	}
+
+	for _, c := range cases {
+		assert.Equal(t, c.want, failureBackoffInterval(c.failures), "failures=%d", c.failures)
+	}
+}
+
+func TestApplyAnnounceResultFailureBackoff(t *testing.T) {
+	trackers := New(context.Background(), Config{})
+	tr := &Tracker{URL: "http://tracker.test/announce"}
+	trackers.SetTiers([]TrackerTier{{Trackers: []*Tracker{tr}}})
+
+	trackers.applyAnnounceResult(tr, AnnounceResponse{Err: errors.New("boom")})
+	assert.EqualValues(t, 1, tr.failedCount)
+	assert.Equal(t, time.Hour, tr.Interval)
+
+	trackers.applyAnnounceResult(tr, AnnounceResponse{Err: errors.New("boom")})
+	assert.EqualValues(t, 2, tr.failedCount)
+	assert.Equal(t, time.Hour+30*time.Minute, tr.Interval)
+
+	interval := 30 * time.Minute
+	trackers.applyAnnounceResult(tr, AnnounceResponse{Interval: interval})
+	assert.EqualValues(t, 0, tr.failedCount)
+	assert.Nil(t, tr.Err)
+	assert.GreaterOrEqual(t, tr.Interval, interval)
+	assert.LessOrEqual(t, tr.Interval, time.Duration(1.15*float64(interval)))
+}
+
 func TestLifecycleEventsCoalesceToLatestState(t *testing.T) {
 	trackers := New(context.Background(), Config{})
 	trackers.SetTiers([]TrackerTier{{Trackers: []*Tracker{{URL: "http://tracker.test/announce"}}}})

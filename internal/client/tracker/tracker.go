@@ -108,6 +108,9 @@ type Tracker struct {
 	FailureMessage   string
 	Interval         time.Duration
 	PeerCount        int
+	// failedCount counts consecutive failed attempts. A successful response
+	// resets it; it drives the linear failure backoff. Callers must hold t.mu.
+	failedCount int32
 	// everAttempted marks that a request has been sent to this tracker at
 	// least once. It defines the set of trackers that receive stopped on
 	// shutdown: a tracker that never got a request has no record to clear.
@@ -819,7 +822,6 @@ func (t *Trackers) moveToFrontLocked(tierIdx int, tr *Tracker) {
 // its request was in flight has all side effects dropped.
 func (t *Trackers) applyAnnounceResult(tr *Tracker, r AnnounceResponse) {
 	now := time.Now()
-	interval, minDelta := computeIntervals(r)
 
 	t.mu.Lock()
 	if !t.containsTrackerLocked(tr) {
@@ -827,16 +829,23 @@ func (t *Trackers) applyAnnounceResult(tr *Tracker, r AnnounceResponse) {
 		return
 	}
 	tr.LastAnnounceTime = now
-	tr.EarliestAnnounce = now.Add(minDelta)
-	tr.Interval = interval
 	tr.FailureMessage = r.FailedReason
-	tr.NextAnnounce = now.Add(interval)
 	if r.Err != nil {
+		tr.failedCount++
+		tr.Interval = failureBackoffInterval(tr.failedCount)
+		tr.NextAnnounce = now.Add(tr.Interval)
+		tr.EarliestAnnounce = now.Add(defaultAnnounceInterval)
 		tr.Err = r.Err
 		t.SetError(tr)
 		t.mu.Unlock()
 		return
 	}
+	tr.failedCount = 0
+
+	interval, minDelta := computeIntervals(r)
+	tr.EarliestAnnounce = now.Add(minDelta)
+	tr.Interval = interval
+	tr.NextAnnounce = now.Add(interval)
 	tr.Err = nil
 	tr.PeerCount = len(r.Peers)
 	t.SetError(tr)
@@ -910,6 +919,19 @@ func random5to10Min() time.Duration {
 	return time.Duration(5*60+rand.IntN(301)) * time.Second
 }
 
+const (
+	defaultAnnounceInterval = 30 * time.Minute
+	failureBackoffInitial   = time.Hour
+	failureBackoffStep      = 30 * time.Minute
+	failureBackoffMax       = 24 * time.Hour
+)
+
+// failureBackoffInterval returns the retry interval after n consecutive failed
+// announces: 1h, 1h30m, 2h, ... capped at 24h.
+func failureBackoffInterval(n int32) time.Duration {
+	return min(failureBackoffInitial+time.Duration(n-1)*failureBackoffStep, failureBackoffMax)
+}
+
 // computeIntervals derives the per-tracker announce interval and min interval
 // from a response:
 //
@@ -934,8 +956,8 @@ func computeIntervals(r AnnounceResponse) (interval, minDelta time.Duration) {
 		interval = jitterInterval(r.Interval, minDelta)
 	default:
 		// Neither returned — use defaults.
-		minDelta = 30 * time.Minute
-		interval = 30*time.Minute + random5to10Min()
+		minDelta = defaultAnnounceInterval
+		interval = defaultAnnounceInterval + random5to10Min()
 	}
 	return interval, minDelta
 }

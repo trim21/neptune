@@ -121,7 +121,8 @@ type Tracker struct {
     FailureMessage   string
     Interval         time.Duration
     PeerCount        int
-    everAttempted    atomic.Bool    // 是否发出过请求（stopped 广播范围）
+    failedCount      int32           // 连续失败次数，成功响应时清零；由 Trackers.mu 保护
+    everAttempted    atomic.Bool     // 是否发出过请求（stopped 广播范围）
 }
 ```
 
@@ -164,7 +165,8 @@ Start / Announce / NextAnnounce 到期
 1. 事件轮（`started`/`completed`）不节流：尝试当前 tier 的所有 tracker。普通轮
    （周期/reannounce）只尝试达到节流时间的 tracker；未到期的 tracker 使整轮停止。
 2. response 更新 `LastAnnounceTime`、`EarliestAnnounce`、`NextAnnounce`、`Interval`、
-   错误和 swarm 统计；成功时该 tracker 移到所在 tier 前端。
+   错误和 swarm 统计；成功时该 tracker 移到所在 tier 前端，并按「失败退避」重置或
+   推进失败计数。
 3. 如果没有 pending 生命周期事件且链 active，各 tracker 按自己的 `NextAnnounce`
    安排下一次普通轮（由 timer loop 按最早者唤醒）。
 4. 如果存在 pending lifecycle event，轮完成后立即安排下一轮，不得把它推迟到下一个
@@ -172,6 +174,27 @@ Start / Announce / NextAnnounce 到期
 5. `EventStopped` 轮完成后不得安排周期 announce。
 6. 释放 `inFlight` 后必须唤醒 timer loop；已经终止 `Run` 的 Shutdown 除外。
 7. 轮内对 tier 列表做深拷贝，Remove/Replace 与 HTTP 请求并发安全。
+
+## 失败退避
+
+失败（HTTP 错误、15 秒超时、非 bencode 响应、peers 解析失败）不立即重试，也不使用
+指数退避。每个 tracker 独立维护连续失败次数 `failedCount`，下一次普通轮的时间为：
+
+```text
+NextAnnounce = 失败时刻 + min(1h + (failedCount - 1) * 30min, 24h)
+```
+
+即 1h、1h30m、2h……每次失败增加 30 分钟，24 小时封顶。任何成功响应（`Err == nil`）
+把 `failedCount` 清零；失败响应里携带的 `interval` 不参与退避计算。失败轮同样更新
+`LastAnnounceTime` 和 `NextAnnounce`，错误写入 tracker 的错误信息，但不影响下载状态，
+也不清空已有的 peer。
+
+失败轮的 `EarliestAnnounce` 仍按默认 30 分钟的 min interval 设置，因此手动
+`Reannounce` 不会被 24 小时退避完全阻断。
+
+生命周期事件轮（`started`/`completed`）失败同样计入 `failedCount`，但事件本身不补发：
+轮派发时 pending 状态已被消费。backup tier 只在主 tier 整体失败的轮内被尝试，所以
+主 tier 退避到 24h 后，backup 的实际 announce 频率也由主 tier 的退避节奏决定。
 
 ## Event 语义
 
