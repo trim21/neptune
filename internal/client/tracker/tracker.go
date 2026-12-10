@@ -812,7 +812,7 @@ func (t *Trackers) attemptTiers(event AnnounceEvent, useEarliest bool) {
 			if event != "" {
 				continue
 			}
-			throttled := false
+			var throttled bool
 			if useEarliest {
 				throttled = now.Before(tr.EarliestAnnounce)
 			} else {
