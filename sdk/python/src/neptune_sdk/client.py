@@ -28,6 +28,7 @@ from .models import (
     RemoveTorrentRequest,
     RemoveTrackerRequest,
     ReplaceTrackersRequest,
+    SetCommentRequest,
     SetCustomRequest,
     SetDownloadSlotsRequest,
     SetFilePriorityRequest,
@@ -288,6 +289,13 @@ class NeptuneClient:
     def torrent_remove_tags(self, info_hash: str, tags: list[str]) -> None:
         """Remove tags from a torrent."""
         self._call("torrent.remove_tags", TagsRequest(info_hash=info_hash, tags=tags))
+
+    def torrent_set_comment(self, info_hash: str, comment: str) -> None:
+        """Set a local comment override; an empty comment clears it."""
+        self._call(
+            "torrent.set_comment",
+            SetCommentRequest(info_hash=info_hash, comment=comment),
+        )
 
     # ── torrent — limits ───────────────────────────────────────────────
 

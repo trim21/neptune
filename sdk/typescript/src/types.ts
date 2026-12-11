@@ -81,6 +81,7 @@ export interface TorrentInfo {
   name: string;
   tags: string[];
   custom: Record<string, string>;
+  comment?: string;
 }
 
 // ── Response wrappers ────────────────────────────────────────────────
@@ -141,6 +142,11 @@ export interface MoveTorrentParams extends InfoHashParams {
 
 export interface TagsParams extends InfoHashParams {
   tags: string[];
+}
+
+export interface SetCommentParams extends InfoHashParams {
+  /** Local comment override; an empty string clears the override. */
+  comment: string;
 }
 
 export interface SetFilePriorityParams extends InfoHashParams {

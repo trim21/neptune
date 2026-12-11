@@ -55,6 +55,7 @@ Every JSON-RPC method maps 1:1 to an async client method:
 | `torrent.stop` | `torrent_stop(info_hash)` |
 | `torrent.add_tags` | `torrent_add_tags(info_hash, tags)` |
 | `torrent.remove_tags` | `torrent_remove_tags(info_hash, tags)` |
+| `torrent.set_comment` | `torrent_set_comment(info_hash, comment)` |
 | `torrent.set_download_limit` | `torrent_set_download_limit(info_hash, limit)` |
 | `torrent.set_upload_limit` | `torrent_set_upload_limit(info_hash, limit)` |
 | `torrent.set_file_priority` | `torrent_set_file_priority(info_hash, file_ids, priority)` |

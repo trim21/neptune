@@ -199,6 +199,7 @@ type Download struct {
 	AddAt                  time.Time
 	ctx                    context.Context
 	store                  piece_store.PieceStore        // Never nil.
+	comment                atomic.String                 // local override; empty means use metainfo
 	picker                 atomic.Pointer[PiecePicker]   // nil during initial checking or when the download is complete
 	session                *session.Session              // Never nil.
 	pieceDownloadRate      *flowrate.Monitor             // Never nil.
@@ -240,8 +241,7 @@ type Download struct {
 	// calculation. Since unselected pieces are never downloaded,
 	// totalSize - completed gives the correct bytes-left value for
 	// partial downloads (rtorrent-aligned behavior, BEP 0003/0021).
-	completed atomic.Int64
-
+	completed          atomic.Int64
 	peerLeechers       atomic.Int64
 	piecePickStrategy  atomic.Uint32
 	downloadAtStart    int64

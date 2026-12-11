@@ -100,6 +100,7 @@ class TorrentInfo:
     name: str
     tags: list[str]
     custom: dict[str, str]
+    comment: str = ""
 
 
 # ── Request types ─────────────────────────────────────────────────────
@@ -147,6 +148,14 @@ class TagsRequest:
 
     info_hash: str
     tags: list[str]
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SetCommentRequest:
+    """Parameters for torrent.set_comment."""
+
+    info_hash: str
+    comment: str
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

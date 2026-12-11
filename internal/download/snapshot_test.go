@@ -42,6 +42,28 @@ func TestResumeRecordReturnsDetachedMetadata(t *testing.T) {
 	require.Equal(t, []string{"alpha", "beta"}, r.Tags)
 }
 
+func TestInfoCommentFallsBackToMetainfo(t *testing.T) {
+	d := newTestDownload(t, 2, 4, piece_store.NewMemStore)
+	d.info.Comment = "original"
+
+	require.Equal(t, "original", d.Info(nil).Comment)
+
+	d.SetComment("local")
+	require.Equal(t, "local", d.Info(nil).Comment)
+
+	d.SetComment("")
+	require.Equal(t, "original", d.Info(nil).Comment)
+}
+
+func TestResumeRecordIncludesComment(t *testing.T) {
+	d := newTestDownload(t, 2, 4, piece_store.NewMemStore)
+	seedMetadata(d, "old", nil)
+
+	d.SetComment("local")
+
+	require.Equal(t, "local", d.resumeRecord().Comment)
+}
+
 func seedMetadata(d *Download, custom string, tags []string) {
 	d.s.mu.Lock()
 	d.s.custom = map[string]string{"key": custom}

@@ -41,6 +41,7 @@ func (d *Download) resumeRecord() *store.Resume {
 		Corrupted:          d.corrupted.Load(),
 		Tags:               slices.Clone(d.s.tags),
 		Custom:             maps.Clone(d.s.custom),
+		Comment:            d.comment.Load(),
 		State:              normalizeResumeState(d.GetState()),
 		InfoHash:           d.info.Hash.Hex(),
 		Bitfield:           d.completedBm.Bitfield(),

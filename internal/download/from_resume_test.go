@@ -112,14 +112,14 @@ func (f resumeTestFixture) writeDataFile(t *testing.T) {
 
 func TestNewRejectsInconsistentInitState(t *testing.T) {
 	f := newResumeTestFixture(t, 1)
-	d, err := New(f.sess, f.metainfo, f.info, f.basePath, nil, nil, nil, InitState{State: Seeding})
+	d, err := New(f.sess, f.metainfo, f.info, f.basePath, nil, nil, "", nil, InitState{State: Seeding})
 	require.Error(t, err)
 	require.Nil(t, d)
 }
 
 func TestNewCheckingCanCloseImmediately(t *testing.T) {
 	f := newResumeTestFixture(t, 1)
-	d, err := New(f.sess, f.metainfo, f.info, f.basePath, nil, nil, nil, InitState{
+	d, err := New(f.sess, f.metainfo, f.info, f.basePath, nil, nil, "", nil, InitState{
 		State:             Checking,
 		PiecePickStrategy: StrategyRarestFirst,
 	})
@@ -175,6 +175,15 @@ func TestLoadFromResumePreservesStoppedIntent(t *testing.T) {
 
 	require.Equal(t, Stopped, d.GetState())
 	require.NotNil(t, d.picker.Load())
+}
+
+func TestLoadFromResumeRestoresComment(t *testing.T) {
+	f := newResumeTestFixture(t, 1)
+	r := f.resumeData(t, store.ResumeActive)
+	r.Comment = "local comment"
+	d := f.load(t, r)
+
+	require.Equal(t, "local comment", d.Info(nil).Comment)
 }
 
 func TestLoadFromResumeExcludesValidatedCompletedPieceFromPicker(t *testing.T) {

@@ -23,7 +23,7 @@ func (c *Client) NewDownload(
 	selectedFiles []int,
 	skipHashCheck bool,
 ) (*Download, error) {
-	return download.New(c.session, m, info, basePath, tags, custom, selectedFiles, download.InitState{
+	return download.New(c.session, m, info, basePath, tags, custom, "", selectedFiles, download.InitState{
 		State:             download.Checking,
 		PiecePickStrategy: download.PiecePickStrategy(c.piecePickStrategy.Load()),
 		SkipHashCheck:     skipHashCheck,

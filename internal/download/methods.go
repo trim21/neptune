@@ -32,6 +32,13 @@ func (d *Download) RemoveTag(tag string) {
 	d.saveResume()
 }
 
+// SetComment sets a local comment override and persists. An empty comment clears
+// the override so the metainfo comment is used again.
+func (d *Download) SetComment(comment string) {
+	d.comment.Store(comment)
+	d.saveResume()
+}
+
 // SetCustom sets a custom key-value pair and persists.
 func (d *Download) SetCustom(key, value string) {
 	d.s.mu.Lock()

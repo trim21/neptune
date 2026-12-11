@@ -120,6 +120,7 @@ func New(c *client.Client, token string, enableDebug bool) http.Handler {
 	getTorrent(h, c)
 	addTags(h, c)
 	removeTags(h, c)
+	setComment(h, c)
 	setCustom(h, c)
 	updateCustom(h, c)
 	delCustom(h, c)
