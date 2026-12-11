@@ -64,9 +64,10 @@ type Client struct {
 }
 
 type DownloadInfo struct {
-	Custom map[string]string
-	Name   string
-	Tags   []string
+	Custom  map[string]string
+	Name    string
+	Comment string
+	Tags    []string
 }
 
 func (c *Client) GetTorrent(h metainfo.Hash) (DownloadInfo, error) {
@@ -80,9 +81,10 @@ func (c *Client) GetTorrent(h metainfo.Hash) (DownloadInfo, error) {
 
 	info := d.Info(nil)
 	return DownloadInfo{
-		Name:   info.Name,
-		Tags:   info.Tags,
-		Custom: info.Custom,
+		Name:    info.Name,
+		Comment: info.Comment,
+		Tags:    info.Tags,
+		Custom:  info.Custom,
 	}, nil
 }
 

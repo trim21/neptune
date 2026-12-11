@@ -33,6 +33,19 @@ func (c *Client) RemoveTags(h metainfo.Hash, tags []string) error {
 	return nil
 }
 
+// SetComment sets a local comment override. An empty comment clears the override
+// so the metainfo comment is used again.
+func (c *Client) SetComment(h metainfo.Hash, comment string) error {
+	c.m.RLock()
+	d, ok := c.downloadMap[h]
+	c.m.RUnlock()
+	if !ok {
+		return fmt.Errorf("torrent %s not exists", h)
+	}
+	d.SetComment(comment)
+	return nil
+}
+
 func (c *Client) SetCustom(h metainfo.Hash, key, value string) error {
 	c.m.RLock()
 	d, ok := c.downloadMap[h]

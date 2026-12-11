@@ -96,6 +96,7 @@ func New(
 	basePath string,
 	tags []string,
 	custom map[string]string,
+	comment string,
 	selectedFiles []int,
 	init InitState,
 ) (*Download, error) {
@@ -103,7 +104,7 @@ func New(
 	if err != nil {
 		return nil, err
 	}
-	return newDownload(sess, m, info, basePath, tags, custom, selectedFilesSet, init)
+	return newDownload(sess, m, info, basePath, tags, custom, comment, selectedFilesSet, init)
 }
 
 func newDownload(
@@ -113,6 +114,7 @@ func newDownload(
 	basePath string,
 	tags []string,
 	custom map[string]string,
+	comment string,
 	selectedFilesSet *bm.Bitmap,
 	init InitState,
 ) (*Download, error) {
@@ -184,6 +186,7 @@ func newDownload(
 	}
 
 	d.peerList = newPeerList(d)
+	d.comment.Store(comment)
 
 	d.completedBm = completedBm
 	d.wantedBm = bm.New(info.NumPieces)

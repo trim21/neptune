@@ -37,6 +37,7 @@ type Resume struct {
 	Bitfield           []byte
 	Tags               []string
 	Custom             map[string]string
+	Comment            string
 	Trackers           [][]string
 	SelectedFiles      []int    // indices of files selected for download. nil means all files.
 	FilePaths          []string // file paths (relative to BasePath), persisted to survive truncation algorithm changes
@@ -199,15 +200,16 @@ func (s *Store) Upsert(r *Resume) error {
 	}
 
 	_, err = s.db.ExecContext(ctx, `INSERT INTO resume (
-			info_hash, base_path, bitfield, tags, custom, trackers, selected_files,
+			info_hash, base_path, bitfield, tags, custom, comment, trackers, selected_files,
 			file_paths, download_speed_limit, upload_speed_limit, add_at, completed_at,
 			downloaded, uploaded, corrupted, tracker_key, state, piece_pick_strategy, queue_weight
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(info_hash) DO UPDATE SET
 			base_path = excluded.base_path,
 			bitfield = excluded.bitfield,
 			tags = excluded.tags,
 			custom = excluded.custom,
+			comment = excluded.comment,
 			trackers = excluded.trackers,
 			selected_files = excluded.selected_files,
 			file_paths = excluded.file_paths,
@@ -227,6 +229,7 @@ func (s *Store) Upsert(r *Resume) error {
 		r.Bitfield,
 		tags,
 		custom,
+		r.Comment,
 		trackers,
 		selectedFiles,
 		filePaths,
@@ -260,7 +263,7 @@ func (s *Store) All() ([]Resume, error) {
 	var out []Resume
 	ctx := context.Background()
 	rows, err := s.db.QueryContext(ctx, `SELECT
-		info_hash, base_path, bitfield, tags, custom, trackers, selected_files,
+		info_hash, base_path, bitfield, tags, custom, comment, trackers, selected_files,
 		file_paths, download_speed_limit, upload_speed_limit, add_at, completed_at,
 		downloaded, uploaded, corrupted, tracker_key, state, piece_pick_strategy, queue_weight
 	FROM resume`)
@@ -284,6 +287,7 @@ func (s *Store) All() ([]Resume, error) {
 			&r.Bitfield,
 			&tags,
 			&custom,
+			&r.Comment,
 			&trackers,
 			&selectedFiles,
 			&filePaths,

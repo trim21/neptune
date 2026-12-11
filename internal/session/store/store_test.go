@@ -118,6 +118,7 @@ func TestUpsertAllRoundTrip(t *testing.T) {
 		Bitfield:           []byte{0xff, 0x00, 0x55},
 		Tags:               []string{"tag1", "tag2"},
 		Custom:             map[string]string{"k1": "v1"},
+		Comment:            "local comment",
 		Trackers:           [][]string{{"http://a"}, {"http://b", "http://c"}},
 		SelectedFiles:      []int{0, 2, 4},
 		FilePaths:          []string{"a.txt", "b.txt"},
@@ -144,6 +145,7 @@ func TestUpsertAllRoundTrip(t *testing.T) {
 	require.Equal(t, want.Bitfield, got.Bitfield)
 	require.Equal(t, want.Tags, got.Tags)
 	require.Equal(t, want.Custom, got.Custom)
+	require.Equal(t, want.Comment, got.Comment)
 	require.Equal(t, want.Trackers, got.Trackers)
 	require.Equal(t, want.SelectedFiles, got.SelectedFiles)
 	require.Equal(t, want.FilePaths, got.FilePaths)
@@ -162,6 +164,53 @@ func TestUpsertAllRoundTrip(t *testing.T) {
 	n, err := s.Count()
 	require.NoError(t, err)
 	require.Equal(t, 1, n)
+}
+
+func TestCommentDefaultsToEmpty(t *testing.T) {
+	s := openTestStore(t)
+
+	require.NoError(t, s.Upsert(&Resume{InfoHash: "a", BasePath: "/a"}))
+
+	all, err := s.All()
+	require.NoError(t, err)
+	require.Len(t, all, 1)
+	require.Empty(t, all[0].Comment)
+}
+
+func TestMigrateAddsCommentColumnToExistingRows(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "session.db")
+
+	db, err := sql.Open("sqlite", path)
+	require.NoError(t, err)
+	ctx := context.Background()
+	initSQL, err := migrationsFS.ReadFile("migrations/0001_init.sql")
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, string(initSQL))
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, `INSERT INTO resume (
+		info_hash, base_path, bitfield, tags, custom, trackers, selected_files,
+		file_paths, download_speed_limit, upload_speed_limit, add_at, completed_at,
+		downloaded, uploaded, corrupted, state, piece_pick_strategy, queue_weight
+	) VALUES ('h', '/a', NULL, 'null', 'null', 'null', NULL, 'null', 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)`)
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, `PRAGMA user_version = 1`)
+	require.NoError(t, err)
+	require.NoError(t, db.Close())
+
+	s, err := Open(dir)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = s.Close() })
+
+	var v int
+	require.NoError(t, s.db.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&v))
+	require.Equal(t, 2, v)
+
+	all, err := s.All()
+	require.NoError(t, err)
+	require.Len(t, all, 1)
+	require.Equal(t, "h", all[0].InfoHash)
+	require.Empty(t, all[0].Comment)
 }
 
 func TestUpsertOverwritesSameInfoHash(t *testing.T) {

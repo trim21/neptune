@@ -24,6 +24,7 @@ const (
 	keyInfoHash = "info_hash"
 	keyTags     = "tags"
 	keyLimit    = "limit"
+	keyComment  = "comment"
 )
 
 type jsonrpcReq struct {
@@ -272,6 +273,66 @@ func TestE2E(t *testing.T) {
 		tags, ok := r[keyTags].([]any)
 		require.True(t, ok)
 		require.NotContains(t, tags, "added")
+	})
+
+	// ---------------------------------------------------------------------------
+	// torrent.set_comment
+	// ---------------------------------------------------------------------------
+	t.Run("torrent.set_comment", func(t *testing.T) {
+		const localComment = "local comment"
+
+		resp := makeJSONRPCRequest(t, url, token, "torrent.set_comment", map[string]string{
+			keyInfoHash: infoHash,
+			keyComment:  localComment,
+		})
+		requireNoRPCError(t, resp)
+
+		resp = makeJSONRPCRequest(t, url, token, "torrent.get", map[string]string{
+			keyInfoHash: infoHash,
+		})
+		requireNoRPCError(t, resp)
+		var r map[string]any
+		require.NoError(t, json.Unmarshal(resp.Result, &r))
+		require.Equal(t, localComment, r[keyComment])
+
+		resp = makeJSONRPCRequest(t, url, token, "torrent.list", struct{}{})
+		requireNoRPCError(t, resp)
+		var list struct {
+			Torrents []map[string]any `json:"torrents"`
+		}
+		require.NoError(t, json.Unmarshal(resp.Result, &list))
+		require.Len(t, list.Torrents, 1)
+		require.Equal(t, localComment, list.Torrents[0][keyComment])
+
+		// Empty comment clears the override and falls back to metainfo.
+		resp = makeJSONRPCRequest(t, url, token, "torrent.set_comment", map[string]string{
+			keyInfoHash: infoHash,
+			keyComment:  "",
+		})
+		requireNoRPCError(t, resp)
+
+		resp = makeJSONRPCRequest(t, url, token, "torrent.get", map[string]string{
+			keyInfoHash: infoHash,
+		})
+		requireNoRPCError(t, resp)
+		require.NoError(t, json.Unmarshal(resp.Result, &r))
+		require.Equal(t, "Arch Linux 2011.08.19 (www.archlinux.org)", r[keyComment])
+	})
+
+	t.Run("torrent.set_comment_invalid_info_hash", func(t *testing.T) {
+		resp := makeJSONRPCRequest(t, url, token, "torrent.set_comment", map[string]string{
+			keyInfoHash: "invalid",
+			keyComment:  "comment",
+		})
+		requireRPCError(t, resp, -32603)
+	})
+
+	t.Run("torrent.set_comment_unknown_torrent", func(t *testing.T) {
+		resp := makeJSONRPCRequest(t, url, token, "torrent.set_comment", map[string]string{
+			keyInfoHash: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+			keyComment:  "comment",
+		})
+		requireRPCError(t, resp, 1)
 	})
 
 	// ---------------------------------------------------------------------------

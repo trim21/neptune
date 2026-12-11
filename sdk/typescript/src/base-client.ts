@@ -15,6 +15,7 @@ import type {
   RemoveTorrentParams,
   RemoveTrackerParams,
   ReplaceTrackersParams,
+  SetCommentParams,
   SetCustomParams,
   SetDownloadSlotsParams,
   SetFilePriorityParams,
@@ -65,6 +66,7 @@ export interface NeptuneMethodMap {
   'torrent.move': { params: MoveTorrentParams; result: void; };
   'torrent.add_tags': { params: TagsParams; result: void; };
   'torrent.remove_tags': { params: TagsParams; result: void; };
+  'torrent.set_comment': { params: SetCommentParams; result: void; };
   'torrent.add_tracker': { params: AddTrackerParams; result: void; };
   'torrent.remove_tracker': { params: RemoveTrackerParams; result: void; };
   'torrent.replace_trackers': { params: ReplaceTrackersParams; result: void; };

@@ -86,7 +86,7 @@ func LoadFromResume(sess *session.Session, r store.Resume, trackerStagger time.D
 		s = 0
 	}
 
-	return New(sess, m, info, r.BasePath, r.Tags, r.Custom, r.SelectedFiles, InitState{
+	return New(sess, m, info, r.BasePath, r.Tags, r.Custom, r.Comment, r.SelectedFiles, InitState{
 		CompletedPieces:   completedBm,
 		State:             state,
 		PiecePickStrategy: PiecePickStrategy(s),

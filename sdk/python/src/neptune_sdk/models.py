@@ -98,6 +98,7 @@ class TorrentInfo:
     """Basic torrent metadata from torrent.get."""
 
     name: str
+    comment: str
     tags: list[str]
     custom: dict[str, str]
 
@@ -147,6 +148,14 @@ class TagsRequest:
 
     info_hash: str
     tags: list[str]
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SetCommentRequest:
+    """Parameters for torrent.set_comment."""
+
+    info_hash: str
+    comment: str
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

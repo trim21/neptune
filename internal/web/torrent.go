@@ -95,9 +95,10 @@ type GetTorrentRequest struct {
 }
 
 type GetTorrentResponse struct {
-	Name   string            `json:"name"   required:"true"`
-	Custom map[string]string `json:"custom"`
-	Tags   []string          `json:"tags"`
+	Name    string            `json:"name"    required:"true"`
+	Comment string            `json:"comment"`
+	Custom  map[string]string `json:"custom"`
+	Tags    []string          `json:"tags"`
 }
 
 func getTorrent(h *jsonrpc.Handler, c *client.Client) {
@@ -115,6 +116,7 @@ func getTorrent(h *jsonrpc.Handler, c *client.Client) {
 			}
 
 			res.Name = info.Name
+			res.Comment = info.Comment
 
 			if info.Tags == nil {
 				res.Tags = []string{}

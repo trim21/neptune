@@ -64,11 +64,16 @@ func (d *Download) Info(keys []string) TorrentInfo {
 	totalSeeding, totalDownloading := d.trackerTotals()
 	connectedSeeding, connectedDownloading := d.peerSeedLeecherCounts()
 
+	comment := d.comment.Load()
+	if comment == "" {
+		comment = d.info.Comment
+	}
+
 	return TorrentInfo{
 		Hash:                 d.info.Hash.Hex(),
 		Name:                 d.info.Name,
 		State:                State(d.state.Load()),
-		Comment:              d.info.Comment,
+		Comment:              comment,
 		DownloadDir:          d.s.downloadDir,
 		ErrorMessage:         d.ErrorMsg(),
 		TrackerErrors:        d.trackerErrors(),
