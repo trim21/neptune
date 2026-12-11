@@ -79,9 +79,9 @@ export interface Tracker {
 /** Basic torrent metadata from `torrent.get`. */
 export interface TorrentInfo {
   name: string;
-  comment: string;
   tags: string[];
   custom: Record<string, string>;
+  comment?: string;
 }
 
 // ── Response wrappers ────────────────────────────────────────────────

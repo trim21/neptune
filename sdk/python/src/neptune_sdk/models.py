@@ -98,9 +98,9 @@ class TorrentInfo:
     """Basic torrent metadata from torrent.get."""
 
     name: str
-    comment: str
     tags: list[str]
     custom: dict[str, str]
+    comment: str = ""
 
 
 # ── Request types ─────────────────────────────────────────────────────
