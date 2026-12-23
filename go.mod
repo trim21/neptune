@@ -1,6 +1,6 @@
 module neptune
 
-go 1.26.11
+go 1.27.0
 
 tool golang.org/x/tools/cmd/stringer
 
@@ -15,11 +15,11 @@ require (
 	github.com/go-resty/resty/v2 v2.17.2
 	github.com/gofrs/flock v0.13.2
 	github.com/juju/ratelimit v1.0.2
-	github.com/kelindar/bitmap v1.5.7
+	github.com/kelindar/bitmap v1.6.1
 	github.com/panjf2000/ants/v2 v2.12.1
 	github.com/pelletier/go-toml/v2 v2.4.3
 	github.com/prometheus/client_golang v1.25.0
-	github.com/puzpuzpuz/xsync/v4 v4.5.1
+	github.com/puzpuzpuz/xsync/v4 v4.5.2
 	github.com/rs/zerolog v1.35.1
 	github.com/samber/lo v1.53.0
 	github.com/spf13/pflag v1.1.0
