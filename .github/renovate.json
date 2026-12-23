@@ -3,8 +3,7 @@
   "extends": [
     "local>trim21/renovate-config",
     "local>trim21/renovate-config:go",
-    "local>trim21/renovate-config:app",
-    "local>trim21/renovate-config:lib"
+    "local>trim21/renovate-config:app"
   ],
   "rebaseWhen": "conflicted",
   "schedule": [
@@ -17,29 +16,18 @@
   "prConcurrentLimit": 3,
   "packageRules": [
     {
-      "description": "Go client is an application, not a library: pin dependencies",
-      "matchManagers": ["gomod"],
-      "matchDatasources": ["go"],
-      "rangeStrategy": "pin"
-    },
-    {
-      "description": "Go toolchain version",
-      "matchManagers": ["gomod"],
-      "matchDatasources": ["golang-version"],
-      "rangeStrategy": "bump",
-      "separateMinorPatch": true
-    },
-    {
-      "description": "Python SDK: pin dev dependency groups",
+      "description": "Python SDK is a library: widen runtime dependencies",
       "matchFileNames": ["sdk/python/**"],
-      "matchDepTypes": ["dependency-groups"],
-      "rangeStrategy": "pin"
+      "matchManagers": ["pep621"],
+      "matchDepTypes": ["project.dependencies"],
+      "rangeStrategy": "widen"
     },
     {
-      "description": "TypeScript SDK: pin devDependencies",
+      "description": "TypeScript SDK is a library: widen runtime dependencies",
       "matchFileNames": ["sdk/typescript/**"],
-      "matchDepTypes": ["devDependencies"],
-      "rangeStrategy": "pin"
+      "matchManagers": ["npm"],
+      "matchDepTypes": ["dependencies"],
+      "rangeStrategy": "widen"
     },
     {
       "description": "SDK is a library, do not bump requires-python",
