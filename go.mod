@@ -1,6 +1,6 @@
 module neptune
 
-go 1.27.0
+go 1.27.5
 
 tool golang.org/x/tools/cmd/stringer
 
