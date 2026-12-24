@@ -73,19 +73,24 @@ func newSelectedFilesSet(numFiles int, selectedFiles []int) (*bm.Bitmap, error) 
 	return selectedFilesSet, nil
 }
 
-func (d *Download) initializePiecePicker() {
-	if d.isComplete() {
-		d.picker.Store(nil)
-		return
-	}
-
-	d.picker.Store(NewPiecePicker(
+func (d *Download) newPiecePicker() *PiecePicker {
+	return NewPiecePicker(
 		d.info,
 		d.missingBm,
 		nil,
 		&d.piecePickStrategy,
 		NewRequestGate(&d.state, uint32(Downloading)),
-	))
+	)
+}
+
+func (d *Download) initializePiecePicker() {
+	if !stateWantsPicker(d.GetState()) || d.isComplete() {
+		d.picker.Store(nil)
+		return
+	}
+	if d.picker.Load() == nil {
+		d.picker.Store(d.newPiecePicker())
+	}
 }
 
 // New constructs a usable Download and owns all initialization goroutines.

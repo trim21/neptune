@@ -44,6 +44,12 @@ func (d *Download) SetFilePriority(fileIDs []int, priority int) error {
 		if _, err := d.transition(Seeding); err != nil {
 			d.log.Error().Err(err).Msg("failed to transition state in SetFilePriority")
 		}
+	} else if d.HasState(Seeding) {
+		// Newly selected files reintroduced missing pieces: return to download
+		// directly without a Stopped round-trip that would emit tracker stopped.
+		if _, err := d.transition(Downloading); err != nil {
+			d.log.Error().Err(err).Msg("failed to transition state in SetFilePriority")
+		}
 	}
 	d.s.mu.Unlock()
 

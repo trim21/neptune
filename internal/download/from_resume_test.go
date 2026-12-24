@@ -174,7 +174,7 @@ func TestLoadFromResumePreservesStoppedIntent(t *testing.T) {
 	d := f.load(t, f.resumeData(t, store.ResumeStopped))
 
 	require.Equal(t, Stopped, d.GetState())
-	require.NotNil(t, d.picker.Load())
+	require.Nil(t, d.picker.Load())
 }
 
 func TestLoadFromResumeRestoresComment(t *testing.T) {

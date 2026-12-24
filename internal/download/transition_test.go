@@ -50,10 +50,11 @@ func TestValidTransition(t *testing.T) {
 			Error:       true,
 		},
 		Seeding: {
-			Stopped:  true,
-			Error:    true,
-			Checking: true,
-			Moving:   true,
+			Downloading: true,
+			Stopped:     true,
+			Error:       true,
+			Checking:    true,
+			Moving:      true,
 		},
 		Checking: {
 			Downloading: true,
