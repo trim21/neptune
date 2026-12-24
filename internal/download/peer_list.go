@@ -124,7 +124,15 @@ func (pl *peerList) finished() bool {
 	return pl.d.HasState(Seeding)
 }
 
-const candidateCount = 50
+const (
+	candidateCount = 50
+
+	// peerListTargetSize and peerListPruneThreshold bound non-active candidates
+	// by watermark: exceeding the high watermark trims back to the low watermark.
+	// The gap amortizes pruning across inserts and leaves reserve for failcount backoff.
+	peerListTargetSize     = 2000
+	peerListPruneThreshold = 3000
+)
 
 func newPeerList(d *Download) *peerList {
 	return &peerList{
@@ -245,6 +253,10 @@ func (pl *peerList) addPeer(addr netip.AddrPort, source tracker.PeerSource) {
 		pl.numConnectCandidates++
 		pl.insertCandidateCacheLocked(p)
 	}
+
+	if len(pl.peers) > peerListPruneThreshold {
+		pl.prunePeersLocked()
+	}
 }
 
 // updatePeerLocked updates an existing peer's metadata. Caller holds pl.mu.
@@ -266,6 +278,68 @@ func (pl *peerList) updatePeerLocked(p *persistentPeer, source tracker.PeerSourc
 	} else if !wasConnCand && isConnCand {
 		pl.numConnectCandidates++
 		pl.insertCandidateCacheLocked(p)
+	}
+}
+
+// prunePeersLocked trims non-active persistent peers back to peerListTargetSize.
+// Connected and dialing entries are always kept; remaining candidates are ranked
+// by comparePeer after active entries and before exhausted/unconnectable entries.
+// Caller must hold pl.mu.
+func (pl *peerList) prunePeersLocked() {
+	maxFail := pl.maxFailcount()
+	seeding := pl.finished()
+
+	tier := func(pp *persistentPeer) int {
+		if pp.connection != nil || pp.dialing {
+			return 2
+		}
+		if !pp.connectable || int(pp.failcount) >= maxFail || (seeding && pp.seed) {
+			return 0
+		}
+		return 1
+	}
+
+	// Order by retention priority first so prefix truncation keeps the best
+	// entries, then sort the retained slice back by addrPort for findPeer.
+	slices.SortFunc(pl.peers, func(a, b *persistentPeer) int {
+		ta, tb := tier(a), tier(b)
+		if ta != tb {
+			return tb - ta
+		}
+		if ta == 1 {
+			if comparePeer(a, b) {
+				return -1
+			}
+			if comparePeer(b, a) {
+				return 1
+			}
+		}
+		return compareAddr(a.addrPort, b.addrPort)
+	})
+
+	activeCount := 0
+	for activeCount < len(pl.peers) && tier(pl.peers[activeCount]) == 2 {
+		activeCount++
+	}
+	keep := min(len(pl.peers), activeCount+peerListTargetSize)
+
+	kept := make([]*persistentPeer, keep)
+	copy(kept, pl.peers[:keep])
+	slices.SortFunc(kept, func(a, b *persistentPeer) int {
+		return compareAddr(a.addrPort, b.addrPort)
+	})
+	pl.peers = kept
+
+	// Cached entries may point to evicted persistentPeer objects whose fields
+	// still pass isConnectCandidateLocked; drop them and rebuild on next use.
+	clear(pl.candidateCache)
+	pl.candidateCache = pl.candidateCache[:0]
+
+	pl.numConnectCandidates = 0
+	for _, pp := range pl.peers {
+		if pp.isConnectCandidate(maxFail) {
+			pl.numConnectCandidates++
+		}
 	}
 }
 
