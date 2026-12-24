@@ -199,7 +199,7 @@ func newPeer(
 		myRequests: xsync.NewMap[proto.ChunkRequest, trackedRequest](),
 
 		r: bufio.NewReaderSize(d.ioDownloadRate.WrapReader(conn), units.KiB*64),
-		w: bufio.NewWriterSize(conn, units.KiB*8),
+		w: bufio.NewWriterSize(conn, units.KiB*32),
 
 		allowFast: bm.NewLockFreeBitmap(d.info.NumPieces),
 
@@ -210,8 +210,7 @@ func newPeer(
 
 		peerID: *atomic.NewPointer(&proto.PeerID{}),
 
-		rttAverage: sizedSlice[time.Duration]{limit: 2000},
-		lastSend:   *atomic.NewInt64(time.Now().Unix()),
+		lastSend: *atomic.NewInt64(time.Now().Unix()),
 	}
 
 	if h != nil {
@@ -231,11 +230,11 @@ var ErrPeerSendInvalidData = errors.New("addrPort send invalid data")
 
 type peerImpl struct {
 	log                    zerolog.Logger
-	handshakeLog           atomic.Pointer[zerolog.Logger]
 	connectedAt            time.Time
-	ctx                    context.Context
 	Conn                   net.Conn
-	closeErr               atomic.Pointer[error]
+	ctx                    context.Context
+	r                      *bufio.Reader
+	responseCond           *gsync.Cond
 	blockedPieceTimestamps *xsync.Map[uint32, time.Time]
 	userAgent              atomic.Pointer[string]
 	d                      *Download
@@ -244,24 +243,23 @@ type peerImpl struct {
 	Bitmap                 *bm.LockFreeBitmap
 	myRequests             *xsync.Map[proto.ChunkRequest, trackedRequest]
 	allowFast              *bm.LockFreeBitmap
-	peerRequests           peerRequestQueue
+	blockedPieces          *bm.LockFreeBitmap
 	pieceDownloadRate      *flowrate.Monitor
 	suspectPieces          *bm.Bitmap
-	responseCond           *gsync.Cond
+	closeErr               atomic.Pointer[error]
 	scheduleRequestSignal  chan empty.Empty
 	peerID                 atomic.Pointer[proto.PeerID]
 	w                      *bufio.Writer
-	r                      *bufio.Reader
+	handshakeLog           atomic.Pointer[zerolog.Logger]
 	pieceUploadRate        *flowrate.Monitor
 	contributedPieces      *bm.Bitmap
-	blockedPieces          *bm.LockFreeBitmap
 	Address                netip.AddrPort
 	lastClaims             []BlockClaim
-	rttAverage             sizedSlice[time.Duration]
+	peerRequests           peerRequestQueue
 	requestQueue           pieceBlockQueue
-	lastPickAt             atomic.Int64
-	preferred              atomic.Bool
+	lastPickDebug          pickDebug
 	snubbed                atomic.Bool
+	ourChoking             atomic.Bool
 	onParole               atomic.Bool
 	id                     uint64
 	snubbedAt              atomic.Int64
@@ -275,13 +273,13 @@ type peerImpl struct {
 	peerChoking            atomic.Bool
 	closed                 atomic.Bool
 	peerInterested         atomic.Bool
-	ourChoking             atomic.Bool
+	preferred              atomic.Bool
 	lastUnchokeAt          atomic.Int64
 	desiredQueueSize       atomic.Int32
 	hadTransfer            atomic.Bool
-	rttMutex               sync.RWMutex
-	wm                     sync.Mutex
+	lastPickAt             atomic.Int64
 	requestMu              sync.Mutex
+	wm                     sync.Mutex
 	extDontHaveID          gsync.AtomicUint[proto.ExtensionMessage]
 	extPexID               gsync.AtomicUint[proto.ExtensionMessage]
 	readBuf                [4]byte
@@ -291,7 +289,6 @@ type peerImpl struct {
 	fastExtension          bool
 	dhtEnabled             bool
 	subExtensions          bool
-	lastPickDebug          pickDebug
 }
 
 // logger returns the base logger, or the handshake-enriched one once the
@@ -407,7 +404,7 @@ func (p *peerImpl) sendBlockRequests() {
 		if p.closed.Load() || p.isDisconnecting() ||
 			p.requestQueue.Len() == 0 || p.myRequests.Size() >= desiredSize {
 			p.requestMu.Unlock()
-			return
+			break
 		}
 
 		claim, _ := p.requestQueue.Front()
@@ -435,6 +432,13 @@ func (p *peerImpl) sendBlockRequests() {
 		p.requestMu.Unlock()
 
 		p.sendRequest(chunk)
+	}
+
+	p.wm.Lock()
+	err := p.w.Flush()
+	p.wm.Unlock()
+	if err != nil {
+		p.Close()
 	}
 }
 
@@ -1090,7 +1094,7 @@ func (p *peerImpl) sendEvent(e Event) error {
 		return err
 	}
 
-	if e.Event == proto.Have || e.Event == proto.Reject {
+	if e.Event == proto.Have || e.Event == proto.Reject || e.Event == proto.Request {
 		return nil
 	}
 
@@ -1128,11 +1132,6 @@ func (p *peerImpl) resIsValid(res *proto.ChunkResponse) (BlockClaim, bool) {
 	p.requestMu.Lock()
 	tracked, ok := p.myRequests.LoadAndDelete(r)
 	p.requestMu.Unlock()
-	if ok {
-		p.rttMutex.Lock()
-		p.rttAverage.Push(time.Since(tracked.sentAt))
-		p.rttMutex.Unlock()
-	}
 
 	return tracked.claim, ok
 }
@@ -1206,34 +1205,4 @@ func parsePex(msg proto.ExtPex) ([]pexPeer, []netip.AddrPort, error) {
 	}
 
 	return r, dropped, nil
-}
-
-type sizedSlice[T interface{ ~int | ~int64 }] struct {
-	s     []T
-	limit int
-	count int
-}
-
-func (t *sizedSlice[T]) Push(item T) {
-	if len(t.s) < t.limit {
-		t.s = append(t.s, item)
-		t.count++
-		return
-	}
-
-	t.s[t.count%t.limit] = item
-	t.count++
-}
-
-func (t *sizedSlice[T]) Average() T {
-	if len(t.s) == 0 {
-		return 0
-	}
-
-	var total T
-	for _, item := range t.s {
-		total += item
-	}
-
-	return total / T(len(t.s))
 }
