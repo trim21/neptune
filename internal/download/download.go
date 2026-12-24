@@ -699,7 +699,6 @@ func (d *Download) recheckAfterComplete() {
 	}
 	d.completedBm.Clear()
 	d.setMissingFromWantedSync()
-	d.picker.Load().ResetAll()
 	d.completed.Store(0)
 	d.stateCond.Broadcast()
 
@@ -723,7 +722,6 @@ func (d *Download) runHashCheck(afterSeeding func()) {
 		}
 
 		d.completed.Store(d.computeCompletedUnsafe())
-		d.initializePiecePicker()
 		allDone := d.isComplete()
 		d.pieceDownloadRate.Reset()
 

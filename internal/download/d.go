@@ -115,9 +115,19 @@ func (d *Download) transition(to State) (stateTransition, error) {
 	return result, nil
 }
 
+func stateWantsPicker(s State) bool {
+	return s == Downloading || s == PendingDownloading
+}
+
 // commitStateTransition publishes the new state and starts terminal cleanup.
 // Caller must hold transitionMu.
 func (d *Download) commitStateTransition(from, to State) {
+	// Picker lifetime tracks response-accepting download states. Create before
+	// publishing the state so the request gate never opens with a nil picker.
+	if stateWantsPicker(to) && !d.isComplete() && d.picker.Load() == nil {
+		d.picker.Store(d.newPiecePicker())
+	}
+
 	d.state.Store(uint32(to))
 
 	if (from != Downloading && from != Seeding) && (to == Downloading || to == Seeding) {
@@ -132,6 +142,14 @@ func (d *Download) commitStateTransition(from, to State) {
 	if fromAcceptsResponses && !toAcceptsResponses {
 		d.picker.Load().ReleaseAllClaims()
 		d.clearPeerDownloadRequests()
+	}
+
+	if !stateWantsPicker(to) {
+		// Detach the picker in non-downloading states so its block arrays and
+		// claim map buckets can be GC'd. Late releases or responses remain safe
+		// because PiecePicker methods tolerate nil receivers.
+		d.picker.Load().ReleaseAllClaims()
+		d.picker.Store(nil)
 	}
 
 	d.syncTrackerState(to)
@@ -181,7 +199,7 @@ func validTransition(from, to State) bool {
 	case PendingDownloading:
 		return to == Downloading || to == Seeding || to == Stopped || to == Checking || to == Error
 	case Seeding:
-		return to == Stopped || to == Error || to == Checking || to == Moving
+		return to == Downloading || to == Stopped || to == Error || to == Checking || to == Moving
 	case Checking:
 		return to == Downloading || to == Seeding || to == Error
 	case Moving:
@@ -200,7 +218,7 @@ type Download struct {
 	ctx                    context.Context
 	store                  piece_store.PieceStore        // Never nil.
 	comment                atomic.String                 // local override; empty means use metainfo
-	picker                 atomic.Pointer[PiecePicker]   // nil during initial checking or when the download is complete
+	picker                 atomic.Pointer[PiecePicker]   // non-nil only while Downloading or PendingDownloading with missing pieces
 	session                *session.Session              // Never nil.
 	pieceDownloadRate      *flowrate.Monitor             // Never nil.
 	ioDownloadRate         *flowrate.Monitor             // Never nil.

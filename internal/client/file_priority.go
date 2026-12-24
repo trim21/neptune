@@ -16,5 +16,14 @@ func (c *Client) SetFilePriority(h metainfo.Hash, fileIDs []int, priority int) e
 	if !ok {
 		return fmt.Errorf("torrent %s not exists", h)
 	}
-	return d.SetFilePriority(fileIDs, priority)
+	if err := d.SetFilePriority(fileIDs, priority); err != nil {
+		return err
+	}
+
+	// File priority changes can complete a download or move a seeding torrent
+	// back into downloading: rebalance download slots immediately.
+	if c.session.DownloadSlots.Load() > 0 {
+		c.triggerQueueRebalance()
+	}
+	return nil
 }
