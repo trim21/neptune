@@ -356,11 +356,9 @@ func (p *peerImpl) Close() {
 
 	// Decrement picker refcount for all pieces this peer had,
 	// and abort any blocks we had requested from this peer.
-	p.Bitmap.Range(func(u uint32) {
-		if !p.d.HasState(Seeding) {
-			p.peerCtx.Picker().DecRefcount(u)
-		}
-	})
+	if !p.d.HasState(Seeding) {
+		p.peerCtx.Picker().DecRefcounts(p.Bitmap)
+	}
 	// Synchronize with queue-to-request ownership transfers, then abort every
 	// block that is still queued or in flight.
 	p.requestMu.Lock()
@@ -856,11 +854,9 @@ func (p *peerImpl) start(skipHandshake bool) {
 		case proto.Bitfield:
 			p.Bitmap.OR(event.Bitmap)
 			// Update picker: increment refcount for each piece the peer has
-			event.Bitmap.Range(func(u uint32) {
-				if !p.d.HasState(Seeding) {
-					p.peerCtx.Picker().IncRefcount(u)
-				}
-			})
+			if !p.d.HasState(Seeding) {
+				p.peerCtx.Picker().IncRefcounts(event.Bitmap)
+			}
 			if !p.isSeed.Load() && uint32(p.Bitmap.Count()) == p.d.info.NumPieces {
 				p.isSeed.Store(true)
 				p.d.peerList.updatePeerSeed(p.Addr(), true)
@@ -986,26 +982,20 @@ func (p *peerImpl) start(skipHandshake bool) {
 			continue
 		case proto.HaveAll:
 			// Decrement old pieces before replacing bitmap with full set
-			p.Bitmap.Range(func(u uint32) {
-				if !p.d.HasState(Seeding) {
-					p.peerCtx.Picker().DecRefcount(u)
-				}
-			})
+			if !p.d.HasState(Seeding) {
+				p.peerCtx.Picker().DecRefcounts(p.Bitmap)
+			}
 			p.Bitmap.Fill()
 			if !p.d.HasState(Seeding) {
-				for i := range p.d.info.NumPieces {
-					p.peerCtx.Picker().IncRefcount(i)
-				}
+				p.peerCtx.Picker().IncRefcounts(p.Bitmap)
 			}
 			p.isSeed.Store(true)
 			p.d.peerList.updatePeerSeed(p.Addr(), true)
 		case proto.HaveNone:
 			// Decrement old pieces before clearing
-			p.Bitmap.Range(func(u uint32) {
-				if !p.d.HasState(Seeding) {
-					p.peerCtx.Picker().DecRefcount(u)
-				}
-			})
+			if !p.d.HasState(Seeding) {
+				p.peerCtx.Picker().DecRefcounts(p.Bitmap)
+			}
 			p.Bitmap.Clear()
 		case proto.Cancel:
 			p.CancelPeerRequest(event.Req)

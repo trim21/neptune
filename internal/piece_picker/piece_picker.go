@@ -368,6 +368,11 @@ func (pp *PiecePicker) chunkIndex(pieceIndex uint32, blockIndex int) uint32 {
 	return pieceIndex*pp.blocksPerPiece + uint32(blockIndex)
 }
 
+// pieceSet is satisfied by both *bm.Bitmap and *bm.LockFreeBitmap.
+type pieceSet interface {
+	Range(fn func(uint32))
+}
+
 // IncRefcount increments the reference count for all blocks in the given piece.
 // Called when a peer acquires a piece (bitfield/have).
 func (pp *PiecePicker) IncRefcount(pieceIndex uint32) {
@@ -377,12 +382,28 @@ func (pp *PiecePicker) IncRefcount(pieceIndex uint32) {
 	pp.mu.Lock()
 	defer pp.mu.Unlock()
 
+	pp.incRefcountUnsafe(pieceIndex)
+}
+
+func (pp *PiecePicker) incRefcountUnsafe(pieceIndex uint32) {
 	pp.availability[pieceIndex]++
-	if pp.availability[pieceIndex] == 1 {
-		// piece went from unavailable to available
-		pp.dirty = true
-	}
 	if pp.findDownloadingPiece(pieceIndex) != nil {
+		pp.partialsDirty = true
+	}
+}
+
+// IncRefcounts increments availability for every piece in b under one lock.
+func (pp *PiecePicker) IncRefcounts(b pieceSet) {
+	if pp == nil {
+		return
+	}
+	pp.mu.Lock()
+	defer pp.mu.Unlock()
+
+	b.Range(func(pieceIndex uint32) {
+		pp.availability[pieceIndex]++
+	})
+	if len(pp.downloadingPieces) > 0 {
 		pp.partialsDirty = true
 	}
 }
@@ -396,13 +417,32 @@ func (pp *PiecePicker) DecRefcount(pieceIndex uint32) {
 	pp.mu.Lock()
 	defer pp.mu.Unlock()
 
+	pp.decRefcountUnsafe(pieceIndex)
+}
+
+func (pp *PiecePicker) decRefcountUnsafe(pieceIndex uint32) {
 	if pp.availability[pieceIndex] > 0 {
 		pp.availability[pieceIndex]--
 	}
-	if pp.availability[pieceIndex] == 0 {
-		pp.dirty = true
-	}
 	if pp.findDownloadingPiece(pieceIndex) != nil {
+		pp.partialsDirty = true
+	}
+}
+
+// DecRefcounts decrements availability for every piece in b under one lock.
+func (pp *PiecePicker) DecRefcounts(b pieceSet) {
+	if pp == nil {
+		return
+	}
+	pp.mu.Lock()
+	defer pp.mu.Unlock()
+
+	b.Range(func(pieceIndex uint32) {
+		if pp.availability[pieceIndex] > 0 {
+			pp.availability[pieceIndex]--
+		}
+	})
+	if len(pp.downloadingPieces) > 0 {
 		pp.partialsDirty = true
 	}
 }
@@ -453,8 +493,6 @@ func (pp *PiecePicker) WeHave(pieceIndex uint32) {
 	pp.removeDownloadingPieceUnsafe(pieceIndex)
 	pp.numCompletedPieces++
 	delete(pp.parolePieceOwners, pieceIndex)
-
-	pp.dirty = true
 }
 
 // ReleaseAllClaims releases every claim active while it holds the picker lock.
@@ -1109,20 +1147,21 @@ func (pp *PiecePicker) pickBlocksFromPiece(
 	}
 }
 
+func compareDownloadingPiece(dp downloadingPiece, idx uint32) int {
+	if dp.index < idx {
+		return -1
+	}
+	if dp.index > idx {
+		return 1
+	}
+	return 0
+}
+
 // findDownloadingPiece finds a downloading piece by index.
 // downloadingPieces must be kept sorted by index (AddDownloadingPiece does this).
 // Caller must hold pp.mu.
 func (pp *PiecePicker) findDownloadingPiece(pieceIndex uint32) *downloadingPiece {
-	i, found := slices.BinarySearchFunc(pp.downloadingPieces, pieceIndex,
-		func(dp downloadingPiece, idx uint32) int {
-			if dp.index < idx {
-				return -1
-			}
-			if dp.index > idx {
-				return 1
-			}
-			return 0
-		})
+	i, found := slices.BinarySearchFunc(pp.downloadingPieces, pieceIndex, compareDownloadingPiece)
 	if found {
 		return &pp.downloadingPieces[i]
 	}
@@ -1152,26 +1191,16 @@ func (pp *PiecePicker) AddDownloadingPiece(pieceIndex uint32) {
 
 // addDownloadingPieceUnsafe adds a piece while pp.mu is held.
 func (pp *PiecePicker) addDownloadingPieceUnsafe(pieceIndex uint32) {
-	if pp.findDownloadingPiece(pieceIndex) != nil {
+	insertIdx, found := slices.BinarySearchFunc(pp.downloadingPieces, pieceIndex, compareDownloadingPiece)
+	if found {
 		return
 	}
 
-	pp.downloadingPieces = append(pp.downloadingPieces, downloadingPiece{
+	pp.downloadingPieces = slices.Insert(pp.downloadingPieces, insertIdx, downloadingPiece{
 		index:         pieceIndex,
 		infoIdx:       pp.blockInfoIdx(pieceIndex),
 		blocksInPiece: pp.numBlocksInPiece(pieceIndex),
 	})
-	// keep sorted by index for binary search
-	slices.SortFunc(pp.downloadingPieces, func(a, b downloadingPiece) int {
-		if a.index < b.index {
-			return -1
-		}
-		if a.index > b.index {
-			return 1
-		}
-		return 0
-	})
-	pp.dirty = true
 	pp.partialsDirty = true
 }
 
@@ -1183,13 +1212,7 @@ func (pp *PiecePicker) RemoveDownloadingPiece(pieceIndex uint32) {
 	pp.mu.Lock()
 	defer pp.mu.Unlock()
 
-	for i := range pp.downloadingPieces {
-		if pp.downloadingPieces[i].index == pieceIndex {
-			pp.downloadingPieces = slices.Delete(pp.downloadingPieces, i, i+1)
-			pp.dirty = true
-			return
-		}
-	}
+	pp.removeDownloadingPieceUnsafe(pieceIndex)
 }
 
 // CountBusyBlocks returns the number of busy (requested) blocks in a piece.
@@ -1388,14 +1411,12 @@ func (pp *PiecePicker) ResetAll() {
 }
 
 func (pp *PiecePicker) removeDownloadingPieceUnsafe(pieceIndex uint32) {
-	for i := range pp.downloadingPieces {
-		if pp.downloadingPieces[i].index == pieceIndex {
-			pp.downloadingPieces = slices.Delete(pp.downloadingPieces, i, i+1)
-			pp.dirty = true
-			pp.partialsDirty = true
-			return
-		}
+	i, found := slices.BinarySearchFunc(pp.downloadingPieces, pieceIndex, compareDownloadingPiece)
+	if !found {
+		return
 	}
+	pp.downloadingPieces = slices.Delete(pp.downloadingPieces, i, i+1)
+	pp.partialsDirty = true
 }
 
 // DebugDump writes detailed picker state to string.
