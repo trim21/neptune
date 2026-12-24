@@ -35,10 +35,12 @@ import (
 
 const ourPexExtID proto.ExtensionMessage = 22
 
-// pieceBlockQueue is a fixed-capacity FIFO matching the per-peer request cap.
-// Normal push/pop operations never allocate or move existing entries.
+const initialPieceBlockQueueCap = 64
+
+// pieceBlockQueue is a ring-buffer FIFO bounded by maxRequestQueue. It allocates
+// on demand and grows only when full; pop and steady-state push do not allocate.
 type pieceBlockQueue struct {
-	blocks [maxRequestQueue]BlockClaim
+	blocks []BlockClaim
 	head   int
 	size   int
 }
@@ -60,8 +62,20 @@ func (q *pieceBlockQueue) Len() int {
 }
 
 func (q *pieceBlockQueue) Push(claim BlockClaim) bool {
-	if q.size == len(q.blocks) {
+	if q.size == maxRequestQueue {
 		return false
+	}
+	if q.size == len(q.blocks) {
+		newCap := min(max(initialPieceBlockQueueCap, len(q.blocks)*2), maxRequestQueue)
+		blocks := make([]BlockClaim, newCap)
+		i := 0
+		q.Range(func(c BlockClaim) bool {
+			blocks[i] = c
+			i++
+			return true
+		})
+		q.blocks = blocks
+		q.head = 0
 	}
 
 	tail := (q.head + q.size) % len(q.blocks)
@@ -90,6 +104,7 @@ func (q *pieceBlockQueue) Pop() {
 }
 
 func (q *pieceBlockQueue) Clear() {
+	q.blocks = nil
 	q.head = 0
 	q.size = 0
 }
