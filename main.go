@@ -49,6 +49,13 @@ func main() {
 	setupFlagsAndEnvParser()
 	setupMetrics()
 
+	if args := pflag.Args(); len(args) > 0 && args[0] == "seed" {
+		if err := runSeed(args[1:]); err != nil {
+			errExit(err)
+		}
+		return
+	}
+
 	debug := viper.GetBool("debug")
 
 	sessionPath := mustGetSessionPath()
@@ -208,6 +215,16 @@ func setupFlagsAndEnvParser() {
 	pflag.Bool("version", false, "show version")
 	pflag.Bool("v", false, "show version, short")
 
+	pflag.Bool("skip-hash-check", false, "seed: skip piece hash check and only verify file sizes match torrent metadata")
+
+	defaultUsage := pflag.Usage
+	pflag.Usage = func() {
+		defaultUsage()
+		_, _ = fmt.Fprintln(os.Stderr, "\nSubcommands:")
+		_, _ = fmt.Fprintln(os.Stderr, "  seed <torrent-file> <data-path>    seed one torrent in the foreground using a temporary session")
+		_, _ = fmt.Fprintln(os.Stderr, "                                     data-path is tried as base dir first, then with torrent name appended")
+	}
+
 	// this avoids 'pflag: help requested' error when calling for help message.
 	if slices.Contains(os.Args[1:], "--help") || slices.Contains(os.Args[1:], "-h") {
 		pflag.Usage()
@@ -353,6 +370,15 @@ func setupLogger(sessionPath string) {
 }
 
 func mustParseConfig(sessionPath string) config.Config {
+	cfg, err := loadConfig(sessionPath)
+	if err != nil {
+		errExit("failed to load config", err)
+	}
+
+	return cfg
+}
+
+func loadConfig(sessionPath string) (config.Config, error) {
 	configPath := viper.GetString("config")
 
 	if configPath == "" {
@@ -370,12 +396,12 @@ func mustParseConfig(sessionPath string) config.Config {
 
 	cfg, err := config.Load(configPath, overrides)
 	if err != nil {
-		errExit("failed to load config", err)
+		return config.Config{}, err
 	}
 
 	log.Info().Str("path", configPath).Msg("config loaded")
 
-	return cfg
+	return cfg, nil
 }
 
 // detectConfigPath picks the config file to use when --config was not given:
