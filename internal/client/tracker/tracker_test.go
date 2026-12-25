@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"strings"
 	"sync"
 	"testing"
@@ -18,6 +19,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/atomic"
+
+	"neptune/internal/pkg/bm"
 )
 
 type roundTripperFunc func(*http.Request) (*http.Response, error)
@@ -40,8 +43,164 @@ func newTestTrackers(ctx context.Context, transport http.RoundTripper) *Trackers
 		HTTP:       resty.New().SetTransport(transport),
 		Uploaded:   atomic.NewInt64(0),
 		Downloaded: atomic.NewInt64(0),
-		Completed:  atomic.NewInt64(0),
 	})
+}
+
+func TestSessionStatsRebaselineOnStart(t *testing.T) {
+	type stats struct {
+		event      string
+		uploaded   string
+		downloaded string
+		left       string
+	}
+	got := make(chan stats, 8)
+	httpClient := resty.New().SetTransport(roundTripperFunc(func(req *http.Request) (*http.Response, error) {
+		q := req.URL.Query()
+		got <- stats{event: q.Get("event"), uploaded: q.Get("uploaded"), downloaded: q.Get("downloaded"), left: q.Get("left")}
+		return successResponse(req), nil
+	}))
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	uploaded := atomic.NewInt64(1000)
+	downloaded := atomic.NewInt64(2000)
+	trackers := New(ctx, Config{
+		HTTP:          httpClient,
+		Uploaded:      uploaded,
+		Downloaded:    downloaded,
+		Completed:     bm.New(1),
+		TotalSize:     42,
+		PieceLength:   42,
+		LastPieceSize: 42,
+	})
+	trackers.SetTiers([]TrackerTier{{Trackers: []*Tracker{{URL: "http://tracker.test/announce"}}}})
+
+	done := make(chan struct{})
+	go func() {
+		trackers.Run()
+		close(done)
+	}()
+	defer func() {
+		cancel()
+		<-done
+	}()
+
+	next := func(wantEvent, wantUp, wantDown string) {
+		t.Helper()
+		select {
+		case s := <-got:
+			require.Equal(t, wantEvent, s.event)
+			require.Equal(t, wantUp, s.uploaded)
+			require.Equal(t, wantDown, s.downloaded)
+			require.Equal(t, "42", s.left)
+		case <-time.After(2 * time.Second):
+			t.Fatalf("timed out waiting for announce %s", wantEvent)
+		}
+	}
+
+	// Lifetime totals already restored from resume must not appear in the new
+	// session's started event.
+	trackers.Start(0)
+	next("started", "0", "0")
+
+	uploaded.Add(400)
+	downloaded.Add(600)
+	trackers.Announce(EventStopped)
+	next("stopped", "400", "600")
+
+	trackers.Start(0)
+	next("started", "0", "0")
+
+	// A repeated Start on an active chain must not reset the session baseline.
+	uploaded.Add(25)
+	downloaded.Add(50)
+	trackers.Start(0)
+	next("started", "25", "50")
+
+	trackers.Announce(EventCompleted)
+	next("completed", "25", "50")
+}
+
+func TestLeftFromCompletedBitmap(t *testing.T) {
+	completed := bm.New(3)
+	trackers := New(context.Background(), Config{
+		Completed:     completed,
+		TotalSize:     25,
+		PieceLength:   10,
+		LastPieceSize: 5,
+	})
+
+	require.Equal(t, int64(25), trackers.Left())
+	completed.Set(0)
+	require.Equal(t, int64(15), trackers.Left())
+	completed.Set(2)
+	require.Equal(t, int64(10), trackers.Left())
+	completed.Set(1)
+	require.Equal(t, int64(0), trackers.Left())
+}
+
+func TestDownloadedAndCorruptParams(t *testing.T) {
+	var lastQuery url.Values
+	httpClient := resty.New().SetTransport(roundTripperFunc(func(req *http.Request) (*http.Response, error) {
+		lastQuery = req.URL.Query()
+		return successResponse(req), nil
+	}))
+
+	downloaded := atomic.NewInt64(50000)
+	corrupted := atomic.NewInt64(1200)
+	wastedDupe := atomic.NewInt64(800)
+	wastedStale := atomic.NewInt64(200)
+	uploaded := atomic.NewInt64(7000)
+
+	trackers := New(context.Background(), Config{
+		HTTP:        httpClient,
+		Uploaded:    uploaded,
+		Downloaded:  downloaded,
+		Corrupted:   corrupted,
+		WastedDupe:  wastedDupe,
+		WastedStale: wastedStale,
+	})
+
+	requireParams := func(wantDown, wantCorrupt string) {
+		t.Helper()
+		lastQuery = nil
+		_, err := trackers.announceReq(context.Background(), "").Get("http://tracker.test/announce")
+		require.NoError(t, err)
+		require.True(t, lastQuery.Has("corrupt"), "corrupt query param must always be present")
+		require.Equal(t, wantDown, lastQuery.Get("downloaded"))
+		require.Equal(t, wantCorrupt, lastQuery.Get("corrupt"))
+	}
+
+	// Restored lifetime totals must not appear in a fresh session's counters.
+	trackers.Start(0)
+	requireParams("0", "0")
+
+	// received=10000, failed=400, redundant=(300+100)=400 -> effective=9200.
+	downloaded.Add(10000)
+	corrupted.Add(400)
+	wastedDupe.Add(300)
+	wastedStale.Add(100)
+	requireParams("9200", "400")
+
+	// Hash failure reduces downloaded and increases corrupt.
+	corrupted.Add(2000)
+	requireParams("7200", "2400")
+
+	// Redundant bytes reduce downloaded without affecting corrupt.
+	wastedDupe.Add(500)
+	requireParams("6700", "2400")
+
+	// Never report negative downloaded even if failed exceeds session downloads.
+	corrupted.Add(100000)
+	requireParams("0", "102400")
+
+	// Stop -> Start re-baselines both values for the next session.
+	trackers.Announce(EventStopped)
+	downloaded.Add(50)
+	corrupted.Add(30)
+	trackers.Start(0)
+	requireParams("0", "0")
 }
 
 // TestEarliestNextAnnounceWhileInflight verifies that the loop must not arm
@@ -1120,7 +1279,6 @@ func TestRemovedTrackerLateResponseNoSideEffects(t *testing.T) {
 		HTTP:       httpClient,
 		Uploaded:   atomic.NewInt64(0),
 		Downloaded: atomic.NewInt64(0),
-		Completed:  atomic.NewInt64(0),
 	})
 	tr := &Tracker{URL: "http://tracker.test/announce"}
 	trackers.SetTiers([]TrackerTier{{Trackers: []*Tracker{tr}}})

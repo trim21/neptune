@@ -27,6 +27,8 @@ import (
 	"github.com/valyala/bytebufferpool"
 	"go.uber.org/atomic"
 	"golang.org/x/sync/semaphore"
+
+	"neptune/internal/pkg/bm"
 )
 
 type AnnounceEvent string
@@ -137,22 +139,25 @@ type TrackerTier struct {
 
 // Config holds the static configuration for Trackers.
 type Config struct {
-	Log             zerolog.Logger
-	PeersCh         chan<- []DiscoveredPeer
-	TrackerSem      *semaphore.Weighted
-	Uploaded        *atomic.Int64
-	Downloaded      *atomic.Int64
-	Completed       *atomic.Int64
-	HTTP            *resty.Client
-	Key             string
-	InfoHash        string
-	PeerID          string
-	TotalSize       int64
-	UploadedStart   int64
-	DownloadedStart int64
-	NumWant         int32
-	Port            uint16
-	Debug           bool
+	Log           zerolog.Logger
+	PeersCh       chan<- []DiscoveredPeer
+	TrackerSem    *semaphore.Weighted
+	Uploaded      *atomic.Int64
+	Downloaded    *atomic.Int64
+	Corrupted     *atomic.Int64
+	WastedDupe    *atomic.Int64
+	WastedStale   *atomic.Int64
+	Completed     *bm.Bitmap
+	HTTP          *resty.Client
+	Key           string
+	InfoHash      string
+	PeerID        string
+	TotalSize     int64
+	PieceLength   int64
+	LastPieceSize int64
+	NumWant       int32
+	Port          uint16
+	Debug         bool
 }
 
 // Trackers manages announce trackers and the background announce loop.
@@ -177,11 +182,14 @@ type Trackers struct {
 	wakeCh    chan struct{}
 	peersCh   chan<- []DiscoveredPeer
 	http      *resty.Client
-	completed *atomic.Int64
+	completed *bm.Bitmap
 
-	trackerSem *semaphore.Weighted
-	downloaded *atomic.Int64
-	infoHash   string
+	trackerSem  *semaphore.Weighted
+	downloaded  *atomic.Int64
+	corrupted   *atomic.Int64
+	wastedDupe  *atomic.Int64
+	wastedStale *atomic.Int64
+	infoHash    string
 
 	inFlightEvent AnnounceEvent
 	peerID        string
@@ -191,14 +199,19 @@ type Trackers struct {
 	Key          string
 	tiers        []TrackerTier
 
-	uploadedStart   int64
-	downloadedStart int64
-	totalSize       int64
-	mu              sync.RWMutex
-	numWant         int32
-	port            uint16
-	debug           bool
-	active          bool
+	uploadedStart    atomic.Int64
+	downloadedStart  atomic.Int64
+	corruptedStart   atomic.Int64
+	wastedDupeStart  atomic.Int64
+	wastedStaleStart atomic.Int64
+	totalSize        int64
+	pieceLength      int64
+	lastPieceSize    int64
+	mu               sync.RWMutex
+	numWant          int32
+	port             uint16
+	debug            bool
+	active           bool
 	// inFlight marks that a round is currently executing. Only one round runs
 	// at a time; events arriving meanwhile are latched below and executed
 	// right after the current round completes.
@@ -227,13 +240,16 @@ func New(ctx context.Context, cfg Config) *Trackers {
 		peerID:     cfg.PeerID,
 		port:       cfg.Port,
 
-		uploaded:        cfg.Uploaded,
-		uploadedStart:   cfg.UploadedStart,
-		downloaded:      cfg.Downloaded,
-		downloadedStart: cfg.DownloadedStart,
-		completed:       cfg.Completed,
-		totalSize:       cfg.TotalSize,
-		numWant:         cfg.NumWant,
+		uploaded:      cfg.Uploaded,
+		downloaded:    cfg.Downloaded,
+		corrupted:     cfg.Corrupted,
+		wastedDupe:    cfg.WastedDupe,
+		wastedStale:   cfg.WastedStale,
+		completed:     cfg.Completed,
+		totalSize:     cfg.TotalSize,
+		pieceLength:   cfg.PieceLength,
+		lastPieceSize: cfg.LastPieceSize,
+		numWant:       cfg.NumWant,
 
 		wakeCh:  make(chan struct{}, 1),
 		peersCh: cfg.PeersCh,
@@ -258,6 +274,25 @@ func (t *Trackers) Start(maxDelay time.Duration) {
 	}
 
 	t.mu.Lock()
+	if !t.active {
+		// A new announce session (event=started) reports per-session transfer
+		// counters, so anchor the baselines to the current lifetime totals.
+		if t.uploaded != nil {
+			t.uploadedStart.Store(t.uploaded.Load())
+		}
+		if t.downloaded != nil {
+			t.downloadedStart.Store(t.downloaded.Load())
+		}
+		if t.corrupted != nil {
+			t.corruptedStart.Store(t.corrupted.Load())
+		}
+		if t.wastedDupe != nil {
+			t.wastedDupeStart.Store(t.wastedDupe.Load())
+		}
+		if t.wastedStale != nil {
+			t.wastedStaleStart.Store(t.wastedStale.Load())
+		}
+	}
 	t.active = true
 	t.pendingEvent = EventStarted
 	t.pendingAt = now
@@ -318,6 +353,50 @@ func (t *Trackers) Reannounce() bool {
 		}
 	}
 	return false
+}
+
+// Left returns the bytes still missing from the full torrent, derived from
+// the completed bitmap at call time. Partial downloads keep left > 0 until
+// every piece is complete, matching the condition for event=completed.
+func (t *Trackers) Left() int64 {
+	if t.completed == nil || t.pieceLength <= 0 {
+		return t.totalSize
+	}
+	numPieces := uint32((t.totalSize + t.pieceLength - 1) / t.pieceLength)
+	n := t.completed.Count()
+	done := int64(n) * t.pieceLength
+	if n > 0 && t.completed.Contains(numPieces-1) {
+		done += t.lastPieceSize - t.pieceLength
+	}
+	return t.totalSize - done
+}
+
+// Downloaded returns this session's effective downloaded bytes: payload
+// received minus failed-hash bytes and duplicate/stale bytes, floored at 0.
+// Like libtorrent, a piece hash failure reduces the reported value.
+func (t *Trackers) Downloaded() int64 {
+	if t.downloaded == nil {
+		return 0
+	}
+	down := t.downloaded.Load() - t.downloadedStart.Load()
+	if t.corrupted != nil {
+		down -= t.corrupted.Load() - t.corruptedStart.Load()
+	}
+	if t.wastedDupe != nil {
+		down -= t.wastedDupe.Load() - t.wastedDupeStart.Load()
+	}
+	if t.wastedStale != nil {
+		down -= t.wastedStale.Load() - t.wastedStaleStart.Load()
+	}
+	return max(down, 0)
+}
+
+// Corrupt returns this session's failed-hash byte count for the corrupt param.
+func (t *Trackers) Corrupt() int64 {
+	if t.corrupted == nil {
+		return 0
+	}
+	return max(t.corrupted.Load()-t.corruptedStart.Load(), 0)
 }
 
 // Totals returns the max seeders and leechers across all trackers.
@@ -1176,9 +1255,10 @@ func (t *Trackers) announceReq(ctx context.Context, event AnnounceEvent) *resty.
 		SetQueryParam("port", strconv.Itoa(int(t.port))).
 		SetQueryParam("compact", "1").
 		SetQueryParam("key", t.Key).
-		SetQueryParam("uploaded", strconv.FormatInt(t.uploaded.Load()-t.uploadedStart, 10)).
-		SetQueryParam("downloaded", strconv.FormatInt(t.downloaded.Load()-t.downloadedStart, 10)).
-		SetQueryParam("left", strconv.FormatInt(t.totalSize-t.completed.Load(), 10))
+		SetQueryParam("uploaded", strconv.FormatInt(t.uploaded.Load()-t.uploadedStart.Load(), 10)).
+		SetQueryParam("downloaded", strconv.FormatInt(t.Downloaded(), 10)).
+		SetQueryParam("left", strconv.FormatInt(t.Left(), 10)).
+		SetQueryParam("corrupt", strconv.FormatInt(t.Corrupt(), 10))
 	if t.numWant > 0 && event != EventStopped {
 		req.SetQueryParam("numwant", strconv.Itoa(int(t.numWant)))
 	}

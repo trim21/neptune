@@ -222,9 +222,7 @@ func newDownload(
 		d.completedAt.Store(restored.completedAt.UnixNano())
 		d.queueWeight.Store(restored.queueWeight)
 		d.downloaded.Store(restored.downloaded)
-		d.downloadAtStart = restored.downloaded
 		d.uploaded.Store(restored.uploaded)
-		d.uploadAtStart = restored.uploaded
 		d.corrupted.Store(restored.corrupted)
 		d.downloadLimiter.Update(restored.downloadSpeedLimit)
 		d.uploadLimiter.Update(restored.uploadSpeedLimit)
@@ -242,22 +240,25 @@ func newDownload(
 	}
 
 	d.tracker = tracker.New(d.ctx, tracker.Config{
-		Key:             trackerKey,
-		HTTP:            sess.HTTP,
-		TrackerSem:      sess.TrackerSem,
-		Log:             d.log,
-		InfoHash:        info.Hash.AsString(),
-		PeerID:          d.peerID.AsString(),
-		Port:            sess.Config.App.P2PPort,
-		Uploaded:        &d.uploaded,
-		UploadedStart:   d.uploadAtStart,
-		Downloaded:      &d.downloaded,
-		DownloadedStart: d.downloadAtStart,
-		Completed:       &d.completed,
-		TotalSize:       d.info.TotalLength,
-		NumWant:         int32(sess.Config.App.NumWant),
-		Debug:           sess.Debug,
-		PeersCh:         d.peersCh,
+		Key:           trackerKey,
+		HTTP:          sess.HTTP,
+		TrackerSem:    sess.TrackerSem,
+		Log:           d.log,
+		InfoHash:      info.Hash.AsString(),
+		PeerID:        d.peerID.AsString(),
+		Port:          sess.Config.App.P2PPort,
+		Uploaded:      &d.uploaded,
+		Downloaded:    &d.downloaded,
+		Corrupted:     &d.corrupted,
+		WastedDupe:    &d.wastedDupe,
+		WastedStale:   &d.wastedStale,
+		Completed:     d.completedBm,
+		TotalSize:     d.info.TotalLength,
+		PieceLength:   d.info.PieceLength,
+		LastPieceSize: d.info.LastPieceSize,
+		NumWant:       int32(sess.Config.App.NumWant),
+		Debug:         sess.Debug,
+		PeersCh:       d.peersCh,
 	})
 
 	d.stateCond = gsync.NewCond(&gsync.EmptyLock{})

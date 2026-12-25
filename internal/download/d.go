@@ -253,16 +253,11 @@ type Download struct {
 	uploaded               atomic.Int64
 	wastedStale            atomic.Int64
 	peerSeeds              atomic.Int64
-	uploadAtStart          int64
 	// completed is the amount of data for wanted pieces that have passed
-	// hash verification. Used for UI progress display and tracker 'left'
-	// calculation. Since unselected pieces are never downloaded,
-	// totalSize - completed gives the correct bytes-left value for
-	// partial downloads (rtorrent-aligned behavior, BEP 0003/0021).
+	// hash verification. Used for UI progress display.
 	completed          atomic.Int64
 	peerLeechers       atomic.Int64
 	piecePickStrategy  atomic.Uint32
-	downloadAtStart    int64
 	selectedSize       atomic.Int64
 	unchokeCycleOffset int
 	queueWeight        atomic.Int64

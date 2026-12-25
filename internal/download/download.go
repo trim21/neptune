@@ -697,7 +697,6 @@ func (d *Download) recheckAfterComplete() {
 		d.log.Error().Err(err).Msg("failed to start completion recheck")
 		return
 	}
-	d.completedBm.Clear()
 	d.setMissingFromWantedSync()
 	d.completed.Store(0)
 	d.stateCond.Broadcast()

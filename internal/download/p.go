@@ -320,14 +320,18 @@ func (p *peerImpl) Response(res *proto.ChunkResponse) bool {
 	defer proto.PiecePool.Put(res)
 
 	p.hadTransfer.Store(true)
-	if !p.peerRequests.complete(res.Request()) {
-		// Request might be canceled concurrently (Cancel) or already served.
+	if p.Closed() || !p.peerRequests.complete(res.Request()) {
+		// Request might be canceled concurrently (Cancel), already served,
+		// or belong to a closed peer.
 		return false
 	}
-	p.sendEventX(Event{
+	if err := p.sendEvent(Event{
 		Event: proto.Piece,
 		Res:   res,
-	})
+	}); err != nil {
+		p.Close()
+		return false
+	}
 	return true
 }
 
@@ -379,6 +383,7 @@ func (p *peerImpl) Close() {
 	p.requestMu.Lock()
 	p.abortAllRequestsUnsafe()
 	p.requestMu.Unlock()
+	p.peerRequests.clear()
 
 	// Shared state cleanup: recordDisconnect handles connectedAddrs,
 	// peerList, peer map, connection slot release, and re-request signal.

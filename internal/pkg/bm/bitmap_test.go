@@ -12,6 +12,24 @@ import (
 	"neptune/internal/pkg/bm"
 )
 
+func TestBitmapReplace(t *testing.T) {
+	dst := bm.New(130)
+	dst.Fill()
+	src := bm.New(130)
+	src.Set(0)
+	src.Set(129)
+
+	dst.Replace(src)
+	require.Equal(t, uint32(2), dst.Count())
+	require.True(t, dst.Contains(0))
+	require.True(t, dst.Contains(129))
+	require.False(t, dst.Contains(64))
+
+	// The destination must own its storage rather than aliasing src.
+	src.Unset(0)
+	require.True(t, dst.Contains(0))
+}
+
 func TestBitmap(t *testing.T) {
 	{
 		b := bm.New(10)

@@ -5,18 +5,22 @@ package download
 
 import (
 	"bufio"
+	"context"
 	"io"
 	"net"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/puzpuzpuz/xsync/v4"
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/atomic"
+	"golang.org/x/sync/semaphore"
 
 	"neptune/internal/pkg/flowrate"
 	"neptune/internal/proto"
+	"neptune/internal/session"
 )
 
 func TestPeerID(t *testing.T) {
@@ -78,6 +82,81 @@ func TestPeerResponseSendsOnceAndCountsOnce(t *testing.T) {
 	wg.Wait()
 
 	require.Equal(t, int64(len(data)), p.pieceUploadRate.Done())
+}
+
+func newClosableTestPeer(t *testing.T, conn net.Conn) *peerImpl {
+	t.Helper()
+	d := &Download{
+		session: &session.Session{ConnSem: semaphore.NewWeighted(8)},
+	}
+	d.state.Store(uint32(Seeding))
+	d.peerList = newPeerList(d)
+	require.NoError(t, d.session.ConnSem.Acquire(context.Background(), 1))
+	d.session.ConnCount.Add(1)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+
+	return &peerImpl{
+		Conn:            conn,
+		w:               bufio.NewWriterSize(conn, 1024),
+		ctx:             ctx,
+		cancel:          cancel,
+		d:               d,
+		peerCtx:         d.newPeerContext(),
+		myRequests:      xsync.NewMap[proto.ChunkRequest, trackedRequest](),
+		log:             zerolog.Nop(),
+		incoming:        true,
+		lastSend:        *atomic.NewInt64(time.Now().Unix()),
+		pieceUploadRate: flowrate.New(time.Second, time.Second),
+	}
+}
+
+func TestPeerResponseClosedPeerReturnsFalse(t *testing.T) {
+	c1, c2 := net.Pipe()
+	defer c1.Close()
+	defer c2.Close()
+
+	p := newClosableTestPeer(t, c1)
+	req := proto.ChunkRequest{PieceIndex: 1, Begin: 0, Length: 4}
+	require.True(t, p.AddPeerRequest(req))
+	require.Equal(t, []proto.ChunkRequest{req}, p.ClaimPeerRequests(1))
+
+	p.closed.Store(true)
+	require.False(t, p.Response(&proto.ChunkResponse{PieceIndex: 1, Begin: 0, Data: make([]byte, 4)}))
+}
+
+func TestPeerResponseWriteErrorReturnsFalse(t *testing.T) {
+	c1, c2 := net.Pipe()
+	require.NoError(t, c2.Close())
+
+	p := newClosableTestPeer(t, c1)
+	defer p.Close()
+
+	req := proto.ChunkRequest{PieceIndex: 1, Begin: 0, Length: 16}
+	require.True(t, p.AddPeerRequest(req))
+	require.Equal(t, []proto.ChunkRequest{req}, p.ClaimPeerRequests(1))
+
+	require.False(t, p.Response(&proto.ChunkResponse{PieceIndex: 1, Begin: 0, Data: make([]byte, 16)}))
+	require.True(t, p.Closed(), "failed socket write must close the peer")
+}
+
+func TestPeerCloseClearsPendingUploadRequests(t *testing.T) {
+	c1, c2 := net.Pipe()
+	defer c2.Close()
+
+	p := newClosableTestPeer(t, c1)
+	claimed := proto.ChunkRequest{PieceIndex: 1, Begin: 0, Length: 16}
+	queued := proto.ChunkRequest{PieceIndex: 1, Begin: 16, Length: 16}
+	require.True(t, p.AddPeerRequest(claimed))
+	require.True(t, p.AddPeerRequest(queued))
+	_, ok := p.ClaimPeerRequest()
+	require.True(t, ok)
+	require.Equal(t, 2, p.PeerRequestCount())
+
+	p.Close()
+	require.Equal(t, 0, p.PeerRequestCount())
+	require.False(t, p.Response(&proto.ChunkResponse{PieceIndex: 1, Begin: 0, Data: make([]byte, 16)}))
 }
 
 func TestPeerResponseNoRequestDoesNotWrite(t *testing.T) {

@@ -136,8 +136,9 @@ func (d *Download) initCheck() error {
 		return err
 	}
 
-	// Merge verified pieces into the download's bitmap.
-	d.completedBm.OR(completedBm)
+	// Swap in verified pieces only after hashing finishes so the last known
+	// bitmap (and tracker 'left') stays stable during recheck.
+	d.completedBm.Replace(completedBm)
 	d.setMissingFromWantedSync()
 	d.completed.Store(d.computeCompletedUnsafe())
 

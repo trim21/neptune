@@ -193,6 +193,14 @@ func (q *peerRequestQueue) count() int {
 	return len(q.states)
 }
 
+func (q *peerRequestQueue) clear() {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	clear(q.states)
+	q.pending = nil
+	q.head = 0
+}
+
 func (q *peerRequestQueue) add(req proto.ChunkRequest) bool {
 	q.mu.Lock()
 	defer q.mu.Unlock()
