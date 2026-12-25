@@ -72,6 +72,8 @@ type PeerInterface interface {
 	CancelPeerRequest(req proto.ChunkRequest)
 	// Response takes ownership of res and returns it to PiecePool after the
 	// synchronous socket write completes (or when the request was canceled).
+	// Returns false without counting a transfer when the peer is closed, the
+	// request is no longer claimed, or the socket write fails.
 	Response(res *proto.ChunkResponse) bool
 
 	// ── Message sending ──────────────────────────────────────────────

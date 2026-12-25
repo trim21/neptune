@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -73,11 +74,16 @@ func TestCompletionRecheckAnnouncesCompletedWithoutStarted(t *testing.T) {
 		}, nil
 	}))
 	d.tracker = tracker.New(d.ctx, tracker.Config{
-		HTTP:       httpClient,
-		Uploaded:   &d.uploaded,
-		Downloaded: &d.downloaded,
-		Completed:  &d.completed,
-		TotalSize:  d.info.TotalLength,
+		HTTP:          httpClient,
+		Uploaded:      &d.uploaded,
+		Downloaded:    &d.downloaded,
+		Corrupted:     &d.corrupted,
+		WastedDupe:    &d.wastedDupe,
+		WastedStale:   &d.wastedStale,
+		Completed:     d.completedBm,
+		TotalSize:     d.info.TotalLength,
+		PieceLength:   d.info.PieceLength,
+		LastPieceSize: d.info.LastPieceSize,
 	})
 	d.tracker.SetTiers([]tracker.TrackerTier{{Trackers: []*tracker.Tracker{{
 		URL:          "http://tracker.test/announce",
@@ -95,6 +101,8 @@ func TestCompletionRecheckAnnouncesCompletedWithoutStarted(t *testing.T) {
 	select {
 	case req := <-requests:
 		require.Equal(t, string(tracker.EventStarted), req.URL.Query().Get("event"))
+		require.Equal(t, "0", req.URL.Query().Get("left"))
+		require.Equal(t, "0", req.URL.Query().Get("corrupt"))
 	case <-time.After(time.Second):
 		t.Fatal("initial started announce was not issued")
 	}
@@ -112,6 +120,8 @@ func TestCompletionRecheckAnnouncesCompletedWithoutStarted(t *testing.T) {
 	select {
 	case req := <-requests:
 		require.Equal(t, string(tracker.EventCompleted), req.URL.Query().Get("event"))
+		require.Equal(t, "0", req.URL.Query().Get("left"))
+		require.Equal(t, "0", req.URL.Query().Get("corrupt"))
 	case <-time.After(time.Second):
 		t.Fatal("completed announce was not issued")
 	}
@@ -120,6 +130,87 @@ func TestCompletionRecheckAnnouncesCompletedWithoutStarted(t *testing.T) {
 		t.Fatalf("unexpected additional announce event %q", req.URL.Query().Get("event"))
 	case <-time.After(100 * time.Millisecond):
 	}
+}
+
+func TestTrackerLeftUsesCompletedBitmapState(t *testing.T) {
+	d := newTestDownload(t, 4, 1, piece_store.NewMemStore)
+	pieceLen := d.info.PieceLength
+	requests := make(chan *http.Request, 2)
+	newMockTracker(d, requests)
+
+	// Only pieces 0 and 1 are wanted (partial selection). Piece 0 is wanted and
+	// verified; piece 2 is unwanted but also already verified on disk.
+	// left must count pieces 1 and 3 only, not the already-verified piece 2.
+	d.selectedFilesSet = bm.New(1)
+	d.wantedBm.Clear()
+	d.wantedBm.Set(0)
+	d.wantedBm.Set(1)
+	d.completedBm.Set(0)
+	d.completedBm.Set(2)
+	d.s.mu.Lock()
+	d.completed.Store(d.computeCompletedUnsafe())
+	d.s.mu.Unlock()
+	require.Equal(t, pieceLen, d.completed.Load())
+	require.Equal(t, 2*pieceLen, d.tracker.Left())
+
+	// Changing wanted pieces (file selection) does not change bytes already on
+	// disk, so left stays the same even though d.completed changes.
+	d.s.mu.Lock()
+	d.wantedBm.Set(2)
+	d.completed.Store(d.computeCompletedUnsafe())
+	d.s.mu.Unlock()
+	require.Equal(t, 2*pieceLen, d.completed.Load())
+	require.Equal(t, 2*pieceLen, d.tracker.Left())
+
+	// Wire value comes from the same method.
+	done := make(chan struct{})
+	go func() {
+		d.tracker.Run()
+		close(done)
+	}()
+	defer func() {
+		d.cancel()
+		<-done
+	}()
+
+	d.tracker.Start(0)
+	select {
+	case req := <-requests:
+		require.Equal(t, strconv.FormatInt(2*pieceLen, 10), req.URL.Query().Get("left"))
+	case <-time.After(2 * time.Second):
+		t.Fatal("started announce was not issued")
+	}
+
+	d.completedBm.Fill()
+	require.Equal(t, int64(0), d.tracker.Left())
+}
+
+func TestInitCheckReplacesCompletedBitmap(t *testing.T) {
+	f := newResumeTestFixture(t, 2)
+	path := filepath.Join(f.basePath, f.info.Files[0].Path)
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+	pieceLen := int(f.info.PieceLength)
+	// Piece 0 matches the fixture's zero-filled SHA-1; piece 1 is corrupt on disk.
+	data := append(make([]byte, pieceLen), bytes.Repeat([]byte{0xFF}, pieceLen)...)
+	require.NoError(t, os.WriteFile(path, data, 0o644))
+
+	d := newTestDownload(t, 2, 4, piece_store.NewMemStore)
+	d.info = f.info
+	d.selectedFilesSet = bm.New(uint32(len(d.info.Files)))
+	d.selectedFilesSet.Fill()
+	d.s.basePath = f.basePath
+	newMockTracker(d, make(chan *http.Request, 1))
+
+	// Stale bit from before recheck must not survive hashing a bad piece.
+	d.completedBm.Fill()
+	d.s.mu.Lock()
+	d.completed.Store(d.computeCompletedUnsafe())
+	d.s.mu.Unlock()
+
+	require.NoError(t, d.initCheck())
+	require.True(t, d.completedBm.Contains(0))
+	require.False(t, d.completedBm.Contains(1))
+	require.Equal(t, f.info.PieceLength, d.tracker.Left())
 }
 
 // newMockTracker wires d.tracker with a mock HTTP transport that records every
@@ -135,11 +226,16 @@ func newMockTracker(d *Download, requests chan<- *http.Request) {
 		}, nil
 	}))
 	d.tracker = tracker.New(d.ctx, tracker.Config{
-		HTTP:       httpClient,
-		Uploaded:   &d.uploaded,
-		Downloaded: &d.downloaded,
-		Completed:  &d.completed,
-		TotalSize:  d.info.TotalLength,
+		HTTP:          httpClient,
+		Uploaded:      &d.uploaded,
+		Downloaded:    &d.downloaded,
+		Corrupted:     &d.corrupted,
+		WastedDupe:    &d.wastedDupe,
+		WastedStale:   &d.wastedStale,
+		Completed:     d.completedBm,
+		TotalSize:     d.info.TotalLength,
+		PieceLength:   d.info.PieceLength,
+		LastPieceSize: d.info.LastPieceSize,
 	})
 	d.tracker.SetTiers([]tracker.TrackerTier{{Trackers: []*tracker.Tracker{{
 		URL: "http://tracker.test/announce",

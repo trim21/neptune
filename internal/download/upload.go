@@ -365,6 +365,10 @@ func (d *Download) processUpload(peer Peer, req proto.ChunkRequest) {
 		restored = peer.RestorePeerRequest(req)
 		return
 	}
+	if peer.Closed() {
+		peer.CancelPeerRequest(req)
+		return
+	}
 
 	res := proto.PiecePool.Get()
 	res.PieceIndex = req.PieceIndex

@@ -67,6 +67,12 @@ announce 按 tier 分组（`announce-list`，tier 内顺序在加载时洗牌）
   tracker。
 - `Start` 把组级期望事件设为 `started`；尚未发出的 `started/stopped` 可以被后续状态
   覆盖，但不能取消已经 in-flight 的轮。
+- 链从 inactive 变为 active 时，`Start` 把上报的 `uploaded`/`downloaded` 会话基线重置为
+  当前累计值，使新会话从 0 开始累计；链已 active 时的重复 `Start` 不重置基线。
+- `left` 由当前已完成 piece 位图实时推导整个 torrent 的剩余字节数（状态量），不受文件
+  选择或复检过程中的临时计数清零影响。
+- `downloaded` 上报会话内扣除 hash 失败字节与重复/冗余字节后的有效下载量（下限为 0，hash
+  失败会使其回落，与 libtorrent 一致）；`corrupt` 单独上报会话内 hash 失败字节数并恒发送。
 - 重复调用必须来自真实的 Download 状态变化；无状态变化的重复 Start 不应发送新的
   `started`（由 `syncTrackerState` 保证）。
 

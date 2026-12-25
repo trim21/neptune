@@ -81,7 +81,6 @@ func (d *Download) AsyncCheck() error {
 		return err
 	}
 
-	d.completedBm.Clear()
 	d.completed.Store(0)
 	d.stateCond.Broadcast()
 

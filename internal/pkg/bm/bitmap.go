@@ -149,6 +149,17 @@ func (b *Bitmap) OR(bm *Bitmap) {
 	b.bm.Or(bm.bm)
 }
 
+// Replace atomically replaces b's contents with a copy of other.
+func (b *Bitmap) Replace(other *Bitmap) {
+	other.m.RLock()
+	defer other.m.RUnlock()
+
+	b.m.Lock()
+	defer b.m.Unlock()
+
+	b.bm = slices.Clone(other.bm)
+}
+
 func (b *Bitmap) Clone() *Bitmap {
 	b.m.RLock()
 	defer b.m.RUnlock()
