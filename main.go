@@ -16,7 +16,6 @@ import (
 	"os/signal"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -28,7 +27,7 @@ import (
 	"github.com/rs/zerolog"
 	"github.com/rs/zerolog/log"
 	"github.com/samber/lo"
-	"github.com/spf13/pflag"
+	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
 	"github.com/trim21/conntrack"
 	"github.com/trim21/errgo"
@@ -46,16 +45,74 @@ import (
 )
 
 func main() {
-	setupFlagsAndEnvParser()
-	setupMetrics()
+	if err := newRootCmd().Execute(); err != nil {
+		errExit(err)
+	}
+}
 
-	if args := pflag.Args(); len(args) > 0 && args[0] == "seed" {
-		if err := runSeed(args[1:]); err != nil {
-			errExit(err)
-		}
-		return
+func newRootCmd() *cobra.Command {
+	root := &cobra.Command{
+		Use:          "neptune",
+		Short:        "Neptune BitTorrent client",
+		Args:         cobra.NoArgs,
+		SilenceUsage: true,
+		// Errors are printed once via errExit in main.
+		SilenceErrors: true,
+		CompletionOptions: cobra.CompletionOptions{
+			DisableDefaultCmd: true,
+		},
+		PersistentPreRun: func(cmd *cobra.Command, args []string) {
+			setupMetrics()
+		},
+		RunE: func(cmd *cobra.Command, args []string) error {
+			showVersion, err := cmd.Flags().GetBool("version")
+			if err != nil {
+				return err
+			}
+			if showVersion {
+				_, _ = fmt.Fprintln(cmd.ErrOrStderr(), version.Print())
+				return nil
+			}
+			return runDaemon()
+		},
 	}
 
+	f := root.PersistentFlags()
+	f.String("session-path", "", "client session path (default ~/.neptune/)")
+	f.String("config", "", "path to config file (.toml or .lua, default {session-path}/config.lua, then config.toml)")
+	f.String("web", "127.0.0.1:8002", "web interface address")
+	f.String("web-secret-token", "", "web interface address secret token")
+	f.Uint16("p2p-port", config.DefaultConfig().App.P2PPort, "p2p listen port")
+	f.Bool("log-json", false, "log as json format")
+	f.String("log-level", "info", "log level")
+	f.Bool("log-save-to-file", true, "also write log to {session-path/logs/app.log")
+	f.Bool("debug", false, "enable debug mode")
+
+	root.Flags().BoolP("version", "v", false, "show version")
+
+	root.AddCommand(
+		&cobra.Command{
+			Use:   "daemon",
+			Short: "Start the daemon (same as running neptune with no subcommand)",
+			Args:  cobra.NoArgs,
+			RunE:  runDaemonCmd,
+		},
+		newSeedCmd(),
+	)
+
+	viper.SetEnvPrefix("NEPTUNE")
+	viper.SetEnvKeyReplacer(strings.NewReplacer("-", "_"))
+	viper.AutomaticEnv()
+	lo.Must0(viper.BindPFlags(root.PersistentFlags()), "failed to parse combine argument with env")
+
+	return root
+}
+
+func runDaemonCmd(_ *cobra.Command, _ []string) error {
+	return runDaemon()
+}
+
+func runDaemon() error {
 	debug := viper.GetBool("debug")
 
 	sessionPath := mustGetSessionPath()
@@ -154,6 +211,7 @@ func main() {
 	_ = httpServer.Shutdown(context.Background())
 	log.Info().Msg("shutting down")
 	app.Shutdown()
+	return nil
 }
 
 func setupMetrics() {
@@ -184,62 +242,6 @@ func setupMetrics() {
 			// ),
 		))
 	}
-}
-
-func setupFlagsAndEnvParser() {
-	if slices.Contains(os.Args[1:], "-v") {
-		_, _ = fmt.Fprintln(os.Stderr, version.Version)
-		os.Exit(0)
-		return
-	}
-
-	if slices.Contains(os.Args[1:], "--version") {
-		_, _ = fmt.Fprintln(os.Stderr, version.Print())
-		os.Exit(0)
-		return
-	}
-
-	pflag.String("session-path", "", "client session path (default ~/.neptune/)")
-	pflag.String("config", "", "path to config file (.toml or .lua, default {session-path}/config.lua, then config.toml)")
-
-	pflag.String("web", "127.0.0.1:8002", "web interface address")
-	pflag.String("web-secret-token", "", "web interface address secret token")
-	pflag.Uint16("p2p-port", config.DefaultConfig().App.P2PPort, "p2p listen port")
-
-	pflag.Bool("log-json", false, "log as json format")
-	pflag.String("log-level", "info", "log level")
-	pflag.Bool("log-save-to-file", true, "also write log to {session-path/logs/app.log")
-
-	pflag.Bool("debug", false, "enable debug mode")
-
-	pflag.Bool("version", false, "show version")
-	pflag.Bool("v", false, "show version, short")
-
-	pflag.Bool("skip-hash-check", false, "seed: skip piece hash check and only verify file sizes match torrent metadata")
-
-	defaultUsage := pflag.Usage
-	pflag.Usage = func() {
-		defaultUsage()
-		_, _ = fmt.Fprintln(os.Stderr, "\nSubcommands:")
-		_, _ = fmt.Fprintln(os.Stderr, "  seed <torrent-file> <data-path>    seed one torrent in the foreground using a temporary session")
-		_, _ = fmt.Fprintln(os.Stderr, "                                     data-path is tried as base dir first, then with torrent name appended")
-	}
-
-	// this avoids 'pflag: help requested' error when calling for help message.
-	if slices.Contains(os.Args[1:], "--help") || slices.Contains(os.Args[1:], "-h") {
-		pflag.Usage()
-		_, _ = fmt.Fprintln(os.Stderr, "\nNote: command arguments will override config file, but won't change config file.")
-		os.Exit(0)
-		return
-	}
-
-	pflag.Parse()
-
-	viper.SetEnvPrefix("NEPTUNE")
-	viper.SetEnvKeyReplacer(strings.NewReplacer("-", "_"))
-	viper.AutomaticEnv()
-
-	lo.Must0(viper.BindPFlags(pflag.CommandLine), "failed to parse combine argument with env")
 }
 
 func defaultSessionPath() string {
