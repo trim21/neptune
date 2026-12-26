@@ -40,6 +40,9 @@ etc/
 - 校验只有一个点（`Config.Validate()`，在所有来源合并之后），因此 TOML 与 Lua 接受的值集合相同。未知键报错。
 
 ## Flags & Env
+- CLI 使用 Cobra：下表参数定义在 root 的 `PersistentFlags()` 并绑定到全局 `viper`，裸跑 `neptune [flags]` 与 `neptune daemon [flags]` 等价并共用 `runDaemon()`。
+- 子命令（如 `seed`）的专属 flag 放在各自的 `cmd.Flags()` 上，用 `BoolVar` / `StringVar` 等绑定到局部变量（在 `RunE` 闭包里传值），**不要**绑进全局 `viper` 或用全局 `Get*` 查询，避免不同子命令间 key 冲突。新增子命令用 `newXxxCmd()` 挂到 `newRootCmd()` 的 `AddCommand`。
+
 | Flag | Default | Env | 说明 |
 |---|---|---|---|
 | `--session-path` | `~/.neptune` | `NEPTUNE_SESSION_PATH` | session 目录 |

@@ -23,6 +23,7 @@ import (
 
 	"github.com/dustin/go-humanize"
 	"github.com/rs/zerolog/log"
+	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
 	"github.com/trim21/errgo"
 
@@ -31,14 +32,23 @@ import (
 	"neptune/internal/metainfo"
 )
 
-func runSeed(args []string) error {
-	if len(args) != 2 {
-		return errors.New("usage: neptune seed [--skip-hash-check] <torrent-file> <data-path>")
+func newSeedCmd() *cobra.Command {
+	var skipHashCheck bool
+	cmd := &cobra.Command{
+		Use:   "seed <torrent-file> <data-path>",
+		Short: "Seed one torrent in the foreground using a temporary session",
+		Args:  cobra.ExactArgs(2),
+		RunE: func(_ *cobra.Command, args []string) error {
+			return runSeed(args, skipHashCheck)
+		},
 	}
+	cmd.Flags().BoolVar(&skipHashCheck, "skip-hash-check", false, "skip piece hash check and only verify file sizes match torrent metadata")
+	return cmd
+}
 
+func runSeed(args []string, skipHashCheck bool) error {
 	torrentPath := args[0]
 	dataPath := args[1]
-	skipHashCheck := viper.GetBool("skip-hash-check")
 	debug := viper.GetBool("debug")
 
 	// Read config from the normal config location, but keep all session state in a fresh temp dir.
