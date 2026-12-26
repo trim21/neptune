@@ -33,22 +33,20 @@ import (
 )
 
 func newSeedCmd() *cobra.Command {
+	var skipHashCheck bool
 	cmd := &cobra.Command{
 		Use:   "seed <torrent-file> <data-path>",
 		Short: "Seed one torrent in the foreground using a temporary session",
 		Args:  cobra.ExactArgs(2),
-		RunE:  runSeed,
+		RunE: func(_ *cobra.Command, args []string) error {
+			return runSeed(args, skipHashCheck)
+		},
 	}
-	cmd.Flags().Bool("skip-hash-check", false, "skip piece hash check and only verify file sizes match torrent metadata")
+	cmd.Flags().BoolVar(&skipHashCheck, "skip-hash-check", false, "skip piece hash check and only verify file sizes match torrent metadata")
 	return cmd
 }
 
-func runSeed(cmd *cobra.Command, args []string) error {
-	skipHashCheck, err := cmd.Flags().GetBool("skip-hash-check")
-	if err != nil {
-		return err
-	}
-
+func runSeed(args []string, skipHashCheck bool) error {
 	torrentPath := args[0]
 	dataPath := args[1]
 	debug := viper.GetBool("debug")
