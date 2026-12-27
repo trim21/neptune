@@ -6,6 +6,7 @@ package download
 import (
 	"bufio"
 	"context"
+	"encoding/binary"
 	"io"
 	"net"
 	"sync"
@@ -185,6 +186,115 @@ func TestPeerResponseNoRequestDoesNotWrite(t *testing.T) {
 	ne, okNet := err.(net.Error)
 	require.True(t, okNet)
 	require.True(t, ne.Timeout())
+}
+
+func TestPeerHaveBuffersWithoutAdvancingLastSend(t *testing.T) {
+	c1, c2 := net.Pipe()
+	defer c1.Close()
+	defer c2.Close()
+
+	lastSend := time.Now().Unix() - 120
+	p := &peerImpl{
+		Conn:     c1,
+		w:        bufio.NewWriterSize(c1, 64*1024),
+		log:      zerolog.New(io.Discard),
+		lastSend: *atomic.NewInt64(lastSend),
+	}
+
+	require.NoError(t, p.sendEvent(Event{Event: proto.Have, Index: 7}))
+	require.Equal(t, 9, p.w.Buffered(), "Have should stay buffered until flush")
+	require.Equal(t, lastSend, p.lastSend.Load(), "buffered Have must not advance lastSend")
+
+	require.NoError(t, c2.SetReadDeadline(time.Now().Add(50*time.Millisecond)))
+	var b [1]byte
+	_, err := c2.Read(b[:])
+	var ne net.Error
+	require.ErrorAs(t, err, &ne)
+	require.True(t, ne.Timeout())
+}
+
+func TestPeerConsecutiveHaveBufferedUntilKeepAliveFlush(t *testing.T) {
+	c1, c2 := net.Pipe()
+	defer c1.Close()
+	defer c2.Close()
+
+	lastSend := time.Now().Unix() - 120
+	p := &peerImpl{
+		Conn:     c1,
+		w:        bufio.NewWriterSize(c1, 64*1024),
+		log:      zerolog.New(io.Discard),
+		lastSend: *atomic.NewInt64(lastSend),
+	}
+
+	const count = 3
+	for i := range count {
+		require.NoError(t, p.sendEvent(Event{Event: proto.Have, Index: uint32(i)}))
+	}
+	require.Equal(t, count*9, p.w.Buffered())
+	require.Equal(t, lastSend, p.lastSend.Load())
+
+	done := make(chan error, 1)
+	go func() {
+		done <- p.sendEvent(Event{keepAlive: true})
+	}()
+
+	require.NoError(t, c2.SetReadDeadline(time.Now().Add(2*time.Second)))
+	var buf [count*9 + 4]byte
+	_, err := io.ReadFull(c2, buf[:])
+	require.NoError(t, err)
+	require.NoError(t, <-done)
+
+	for i := range count {
+		msg := buf[i*9 : (i+1)*9]
+		require.Equal(t, uint32(5), binary.BigEndian.Uint32(msg[:4]))
+		require.Equal(t, byte(proto.Have), msg[4])
+		require.Equal(t, uint32(i), binary.BigEndian.Uint32(msg[5:]))
+	}
+	require.Equal(t, [4]byte{}, [4]byte(buf[count*9:]))
+	require.Zero(t, p.w.Buffered())
+	require.Greater(t, p.lastSend.Load(), lastSend)
+}
+
+func TestPeerKeepAliveFlushesBufferedRequest(t *testing.T) {
+	c1, c2 := net.Pipe()
+	defer c1.Close()
+	defer c2.Close()
+
+	lastSend := time.Now().Unix() - 120
+	p := &peerImpl{
+		Conn:     c1,
+		w:        bufio.NewWriterSize(c1, 64*1024),
+		log:      zerolog.New(io.Discard),
+		lastSend: *atomic.NewInt64(lastSend),
+	}
+
+	req := proto.ChunkRequest{PieceIndex: 1, Begin: 0, Length: 1}
+	require.NoError(t, p.sendEvent(Event{Event: proto.Request, Req: req}))
+	require.Positive(t, p.w.Buffered())
+	require.Equal(t, lastSend, p.lastSend.Load(), "buffered request must not advance lastSend")
+
+	require.NoError(t, c2.SetReadDeadline(time.Now().Add(50*time.Millisecond)))
+	var b [1]byte
+	_, err := c2.Read(b[:])
+	var ne net.Error
+	require.ErrorAs(t, err, &ne)
+	require.True(t, ne.Timeout())
+
+	done := make(chan error, 1)
+	go func() {
+		done <- p.sendEvent(Event{keepAlive: true})
+	}()
+
+	require.NoError(t, c2.SetReadDeadline(time.Now().Add(2*time.Second)))
+	var buf [21]byte
+	_, err = io.ReadFull(c2, buf[:])
+	require.NoError(t, err)
+	require.NoError(t, <-done)
+
+	require.Equal(t, byte(proto.Request), buf[4])
+	require.Equal(t, [4]byte{}, [4]byte(buf[17:]))
+	require.Zero(t, p.w.Buffered())
+	require.Greater(t, p.lastSend.Load(), lastSend)
 }
 
 func TestPeerUploadRequestClaimLifecycle(t *testing.T) {
