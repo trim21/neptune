@@ -7,6 +7,7 @@ import (
 	"context"
 	"math/rand/v2"
 	"net/netip"
+	"sync"
 	"time"
 
 	"neptune/internal/client/tracker"
@@ -17,6 +18,22 @@ const (
 	dhtInitialStaggerMax = 30 * time.Second
 	dhtLookupTimeout     = 60 * time.Second
 )
+
+// dhtSource is the per-download DHT peerSource: it drives GetPeers lookups and
+// announcements against the shared session DHT node and emits PeerSourceDHT peers.
+type dhtSource struct {
+	d            *Download
+	wakeCh       chan struct{}
+	lookupCancel context.CancelFunc
+	lookupMu     sync.Mutex
+}
+
+func newDHTSource(d *Download) *dhtSource {
+	return &dhtSource{
+		d:      d,
+		wakeCh: make(chan struct{}, 1),
+	}
+}
 
 // dhtRunning reports whether DHT peer discovery may run for this download:
 // never for private torrents and only when a running session DHT node exists.
@@ -29,27 +46,37 @@ func (d *Download) dhtRunning() bool {
 		d.session.DHT.Running()
 }
 
-// signalDHT wakes dhtPeerLoop for an immediate lookup when active (coalesced via
-// the buffered channel), and immediately aborts any in-flight lookup when the
-// download is no longer alive. Safe to call with a nil dhtWakeCh.
-func (d *Download) signalDHT() {
+func (s *dhtSource) onStateChange(_ State) {
+	s.signal()
+}
+
+// signal wakes runLoop for an immediate lookup when active (coalesced via the
+// capacity-1 channel), and immediately aborts any in-flight lookup when the
+// download is no longer alive. Non-blocking and safe on a nil receiver.
+func (s *dhtSource) signal() {
+	if s == nil || s.d == nil {
+		return
+	}
+	d := s.d
 	if !d.IsAlive() {
-		d.dhtLookupMu.Lock()
-		if d.dhtLookupCancel != nil {
-			d.dhtLookupCancel()
+		s.lookupMu.Lock()
+		if s.lookupCancel != nil {
+			s.lookupCancel()
 		}
-		d.dhtLookupMu.Unlock()
+		s.lookupMu.Unlock()
 	}
 	select {
-	case d.dhtWakeCh <- struct{}{}:
+	case s.wakeCh <- struct{}{}:
 	default:
 	}
 }
 
-func (d *Download) dhtPeerLoop() {
-	if !d.dhtRunning() {
+func (s *dhtSource) runLoop() {
+	if s == nil || s.d == nil || !s.d.dhtRunning() {
 		return
 	}
+	d := s.d
+	ctx := d.ctx
 
 	stagger := dhtInitialStaggerMin + time.Duration(rand.Int64N(int64(dhtInitialStaggerMax-dhtInitialStaggerMin)))
 	timer := time.NewTimer(stagger)
@@ -57,27 +84,27 @@ func (d *Download) dhtPeerLoop() {
 
 	for {
 		select {
-		case <-d.ctx.Done():
+		case <-ctx.Done():
 			return
-		case <-d.dhtWakeCh:
+		case <-s.wakeCh:
 		case <-timer.C:
 		}
 
 		if d.dhtRunning() && d.IsAlive() {
-			ctx, cancel := context.WithTimeout(d.ctx, dhtLookupTimeout)
-			d.dhtLookupMu.Lock()
+			lookupCtx, cancel := context.WithTimeout(ctx, dhtLookupTimeout)
+			s.lookupMu.Lock()
 			if !d.IsAlive() {
-				d.dhtLookupMu.Unlock()
+				s.lookupMu.Unlock()
 				cancel()
 			} else {
-				d.dhtLookupCancel = cancel
-				d.dhtLookupMu.Unlock()
+				s.lookupCancel = cancel
+				s.lookupMu.Unlock()
 
-				d.dhtLookupOnce(ctx)
+				s.lookupOnce(lookupCtx)
 
-				d.dhtLookupMu.Lock()
-				d.dhtLookupCancel = nil
-				d.dhtLookupMu.Unlock()
+				s.lookupMu.Lock()
+				s.lookupCancel = nil
+				s.lookupMu.Unlock()
 				cancel()
 			}
 		}
@@ -88,18 +115,19 @@ func (d *Download) dhtPeerLoop() {
 			default:
 			}
 		}
-		timer.Reset(d.nextDHTInterval())
+		timer.Reset(s.nextInterval())
 	}
 }
 
-func (d *Download) nextDHTInterval() time.Duration {
-	base := min(max(d.session.DHT.ReannounceInterval(), 15*time.Minute), 30*time.Minute)
+func (s *dhtSource) nextInterval() time.Duration {
+	base := min(max(s.d.session.DHT.ReannounceInterval(), 15*time.Minute), 30*time.Minute)
 	spread := int64(base) / 20
 	jitter := rand.Int64N(2*spread+1) - spread
 	return base + time.Duration(jitter)
 }
 
-func (d *Download) dhtLookupOnce(ctx context.Context) {
+func (s *dhtSource) lookupOnce(ctx context.Context) {
+	d := s.d
 	if !d.dhtRunning() || !d.IsAlive() {
 		return
 	}

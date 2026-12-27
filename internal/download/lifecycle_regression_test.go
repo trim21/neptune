@@ -73,7 +73,7 @@ func TestCompletionRecheckAnnouncesCompletedWithoutStarted(t *testing.T) {
 			Request:    req,
 		}, nil
 	}))
-	d.tracker = tracker.New(d.ctx, tracker.Config{
+	d.tracker = newTrackerSource(tracker.New(d.ctx, tracker.Config{
 		HTTP:          httpClient,
 		Uploaded:      &d.uploaded,
 		Downloaded:    &d.downloaded,
@@ -84,7 +84,7 @@ func TestCompletionRecheckAnnouncesCompletedWithoutStarted(t *testing.T) {
 		TotalSize:     d.info.TotalLength,
 		PieceLength:   d.info.PieceLength,
 		LastPieceSize: d.info.LastPieceSize,
-	})
+	}))
 	d.tracker.SetTiers([]tracker.TrackerTier{{Trackers: []*tracker.Tracker{{
 		URL:          "http://tracker.test/announce",
 		NextAnnounce: time.Now(),
@@ -225,7 +225,7 @@ func newMockTracker(d *Download, requests chan<- *http.Request) {
 			Request:    req,
 		}, nil
 	}))
-	d.tracker = tracker.New(d.ctx, tracker.Config{
+	d.tracker = newTrackerSource(tracker.New(d.ctx, tracker.Config{
 		HTTP:          httpClient,
 		Uploaded:      &d.uploaded,
 		Downloaded:    &d.downloaded,
@@ -236,7 +236,7 @@ func newMockTracker(d *Download, requests chan<- *http.Request) {
 		TotalSize:     d.info.TotalLength,
 		PieceLength:   d.info.PieceLength,
 		LastPieceSize: d.info.LastPieceSize,
-	})
+	}))
 	d.tracker.SetTiers([]tracker.TrackerTier{{Trackers: []*tracker.Tracker{{
 		URL: "http://tracker.test/announce",
 	}}}})
@@ -292,7 +292,7 @@ func TestManualRecheckCompleteDoesNotAnnounce(t *testing.T) {
 
 // TestManualRecheckIncompleteAnnouncesStarted verifies that a manual recheck
 // of a stopped torrent finding missing/corrupt pieces returns it to
-// Downloading; syncTrackerState starts the announce chain (event=started) so
+// Downloading; syncPeerSourceState starts the announce chain (event=started) so
 // the swarm can supply peers for the missing pieces.
 func TestManualRecheckIncompleteAnnouncesStarted(t *testing.T) {
 	f := newResumeTestFixture(t, 1)
@@ -337,7 +337,7 @@ func TestManualRecheckIncompleteAnnouncesStarted(t *testing.T) {
 }
 
 // TestErrorStateAnnouncesStopped verifies that entering the Error state
-// stops the announce chain: syncTrackerState sends stopped instead of letting
+// stops the announce chain: syncPeerSourceState sends stopped instead of letting
 // an errored download keep announcing itself as online.
 func TestErrorStateAnnouncesStopped(t *testing.T) {
 	d := newTestDownload(t, 1, 4, piece_store.NewMemStore)

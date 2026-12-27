@@ -183,7 +183,6 @@ func newDownload(
 
 		scheduleResponseSignal: make(chan empty.Empty, 1),
 		connectSignal:          make(chan struct{}, 1),
-		dhtWakeCh:              make(chan struct{}, 1),
 
 		downloadLimiter: ratelimit.New(0),
 		uploadLimiter:   ratelimit.New(0),
@@ -240,7 +239,7 @@ func newDownload(
 		return nil, err
 	}
 
-	d.tracker = tracker.New(d.ctx, tracker.Config{
+	d.tracker = newTrackerSource(tracker.New(d.ctx, tracker.Config{
 		Key:           trackerKey,
 		HTTP:          sess.HTTP,
 		TrackerSem:    sess.TrackerSem,
@@ -260,7 +259,8 @@ func newDownload(
 		NumWant:       int32(sess.Config.App.NumWant),
 		Debug:         sess.Debug,
 		PeersCh:       d.peersCh,
-	})
+	}))
+	d.dht = newDHTSource(d)
 
 	d.stateCond = gsync.NewCond(&gsync.EmptyLock{})
 	d.setAnnounceList(announceList)
@@ -271,13 +271,13 @@ func newDownload(
 			d.initializePiecePicker()
 			d.startRuntime()
 			// checkNew's transitions publish the resulting state through
-			// syncTrackerState, which starts the chain for new downloads.
+			// syncPeerSourceState, which starts the chain for new downloads.
 		})
 	} else {
 		d.initializePiecePicker()
 		d.startRuntime()
 		// Resume restores the final state directly instead of transitioning,
-		// so syncTrackerState never fires here: apply the stagger explicitly.
+		// so syncPeerSourceState never fires here: apply the stagger explicitly.
 		if d.IsActive() {
 			d.tracker.Start(init.TrackerStagger)
 		}
