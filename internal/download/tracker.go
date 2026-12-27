@@ -36,8 +36,14 @@ func (d *Download) ReplaceTrackers(replacements map[string]string) {
 // Reannounce triggers an immediate regular reannounce to all eligible trackers.
 // Returns false if the earliest announce interval hasn't expired.
 func (d *Download) Reannounce() bool {
-	d.signalDHT()
-	return d.tracker.Reannounce()
+	ok := false
+	if d.tracker != nil {
+		ok = d.tracker.Reannounce()
+	}
+	if d.dht != nil {
+		d.dht.signal()
+	}
+	return ok
 }
 
 // Close tears down the download: sends tracker stopped events, cancels the

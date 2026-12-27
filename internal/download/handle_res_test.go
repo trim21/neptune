@@ -87,7 +87,7 @@ func newTestDownload(t testing.TB, numPieces uint32, blocksPerPiece uint32, newS
 		stateCond:              stateCond,
 		private:                false,
 		corruptedPieces:        make(map[uint32]int),
-		tracker:                tracker.New(ctx, tracker.Config{}),
+		tracker:                newTrackerSource(tracker.New(ctx, tracker.Config{})),
 		scheduleResponseSignal: make(chan empty.Empty, 1),
 	}
 	wantedBm := bm.New(info.NumPieces)
@@ -100,6 +100,7 @@ func newTestDownload(t testing.TB, numPieces uint32, blocksPerPiece uint32, newS
 	d.peerList = newPeerList(d)
 	d.picker.Store(NewPiecePicker(info, missingBm, nil, nil, NewRequestGate(&d.state, uint32(Downloading))))
 	d.state.Store(uint32(Downloading))
+	d.dht = newDHTSource(d)
 	return d
 }
 

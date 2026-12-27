@@ -152,33 +152,22 @@ func (d *Download) commitStateTransition(from, to State) {
 		d.picker.Store(nil)
 	}
 
-	d.syncTrackerState(to)
+	d.syncPeerSourceState(to)
 }
 
-// syncTrackerState keeps the tracker announce chain in sync with the
-// download's lifecycle. It is the single place that translates state
-// transitions into tracker events, so every transition path (Start/Stop,
-// recheck, file-priority changes, errors, moves) is covered without each
-// caller having to remember to notify the tracker.
+// syncPeerSourceState notifies peerSource implementations of download state
+// transitions from the single commitStateTransition path (Start/Stop, recheck,
+// file-priority changes, errors, moves), so no caller has to remember to notify
+// each source individually. Loop-driven sources translate it into their own
+// scheduling actions (tracker started/stopped, DHT lookup wake/cancel).
 //
-// PendingDownloading, Checking and Moving are transient or queueing states
-// that deliberately leave the chain untouched.
-//
+// PendingDownloading, Checking and Moving leave the tracker chain untouched.
 // completed is NOT derived here: it is only sent explicitly by
 // finalizeDownloadCompletion, because "data verified complete" (resume,
 // manual recheck, file-priority changes) must not emit completed.
-func (d *Download) syncTrackerState(to State) {
-	d.signalDHT()
-	switch to {
-	case Stopped, Error:
-		if d.tracker.IsActive() {
-			d.tracker.Announce(tracker.EventStopped)
-		}
-	case Downloading, Seeding:
-		if !d.tracker.IsActive() {
-			d.tracker.Start(0)
-		}
-	}
+func (d *Download) syncPeerSourceState(to State) {
+	d.tracker.onStateChange(to)
+	d.dht.onStateChange(to)
 }
 
 func (d *Download) clearPeerDownloadRequests() {
@@ -234,19 +223,17 @@ type Download struct {
 	err                    atomic.Pointer[error]         // nil unless download enters Error state
 	cancel                 context.CancelFunc            // Never nil after New().
 	scheduleResponseSignal chan empty.Empty              // Never nil.
-	tracker                *tracker.Trackers             // Never nil.
-	completedBm            *bm.Bitmap                    // Never nil.
-	missingBm              *bm.LockFreeBitmap            // Never nil.
-	wantedBm               *bm.Bitmap                    // Never nil.
-	selectedFilesSet       *bm.Bitmap                    // Never nil.
-	corruptedPieces        map[uint32]int                // Never nil.
-	moveCancel             context.CancelFunc            // nil unless a move operation is in progress
-	dhtLookupCancel        context.CancelFunc            // non-nil while a DHT lookup is running
-	dhtWakeCh              chan struct{}                 // capacity-1 wakeup signal for dhtPeerLoop
+	tracker                *trackerSource                // Never nil.
+	dht                    *dhtSource
+	completedBm            *bm.Bitmap         // Never nil.
+	missingBm              *bm.LockFreeBitmap // Never nil.
+	wantedBm               *bm.Bitmap         // Never nil.
+	selectedFilesSet       *bm.Bitmap         // Never nil.
+	corruptedPieces        map[uint32]int     // Never nil.
+	moveCancel             context.CancelFunc // nil unless a move operation is in progress
 	s                      downloadState
 	info                   meta.Info
 	backgroundWg           sync.WaitGroup
-	dhtLookupMu            sync.Mutex
 	unchokeSlotIdx         int
 	wastedDupe             atomic.Int64
 	completedAt            atomic.Int64

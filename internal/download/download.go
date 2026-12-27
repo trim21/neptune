@@ -735,7 +735,7 @@ func (d *Download) runHashCheck(afterSeeding func()) {
 				afterSeeding()
 			}
 			// Manual rechecks that pass (afterSeeding == nil) must not emit
-			// completed or started; syncTrackerState only keeps the chain's
+			// completed or started; syncPeerSourceState only keeps the chain's
 			// active/inactive side in sync with the resulting state.
 		} else {
 			d.completedOnce.Store(false)
@@ -743,7 +743,7 @@ func (d *Download) runHashCheck(afterSeeding func()) {
 				d.log.Error().Err(err).Msg("failed to transition after hash check")
 				return
 			}
-			// A failed recheck returns to Downloading; syncTrackerState starts
+			// A failed recheck returns to Downloading; syncPeerSourceState starts
 			// the chain if it was inactive so the swarm can supply peers.
 		}
 		d.stateCond.Broadcast()

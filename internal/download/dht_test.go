@@ -284,7 +284,7 @@ func TestDownloadDHTPeerInjectionAndPrivateGuard(t *testing.T) {
 		return d.session.DHT.RoutingTableSize() >= 1
 	}, 5*time.Second, 20*time.Millisecond, "downloader DHT node must bootstrap from local seed node")
 
-	d.dhtLookupOnce(ctx)
+	d.dht.lookupOnce(ctx)
 
 	hasAllDHTPeers := func(dd *Download) bool {
 		dd.peerList.mu.Lock()
@@ -310,8 +310,8 @@ func TestDownloadDHTPeerInjectionAndPrivateGuard(t *testing.T) {
 	privD.private = true
 	privD.session.DHT = d.session.DHT
 	privD.peersCh = make(chan []tracker.DiscoveredPeer, 8)
-	privD.dhtLookupOnce(ctx)
-	privD.dhtPeerLoop() // must return immediately without querying
+	privD.dht.lookupOnce(ctx)
+	privD.dht.runLoop() // must return immediately without querying
 	assert.Equal(t, 0, privD.peerList.Size())
 	assert.Empty(t, privD.peersCh)
 
@@ -322,7 +322,7 @@ func TestDownloadDHTPeerInjectionAndPrivateGuard(t *testing.T) {
 	stoppedD.session.DHT = d.session.DHT
 	stoppedD.peersCh = make(chan []tracker.DiscoveredPeer, 8)
 	stoppedD.state.Store(uint32(Stopped))
-	stoppedD.dhtLookupOnce(ctx)
+	stoppedD.dht.lookupOnce(ctx)
 	assert.Equal(t, 0, stoppedD.peerList.Size())
 	assert.Empty(t, stoppedD.peersCh)
 }
@@ -347,21 +347,21 @@ func TestDHTPeerLoopWakesOnSignalInsteadOfTimer(t *testing.T) {
 	d.info.Hash = metainfo.Hash(infoHash)
 	d.private = false
 	d.session.DHT = startDownloadTestDHT(t, dht.WithBootstrapNodes(seedAddr), dht.WithQueryTimeout(time.Second))
-	d.dhtWakeCh = make(chan struct{}, 1)
+	d.dht = newDHTSource(d)
 	d.peersCh = make(chan []tracker.DiscoveredPeer, 8)
 	d.state.Store(uint32(Stopped))
 	d.startPeerIntake()
-	d.goBackground(d.dhtPeerLoop)
+	d.goBackground(d.dht.runLoop)
 	t.Cleanup(func() {
 		d.cancel()
 		d.BackgroundWgWait()
 	})
 
 	// Simulate Start's transition publishing Downloading and signaling DHT via
-	// syncTrackerState. Initial stagger is 3..30s and periodic interval is 15..30m,
-	// so receiving peers within 2s proves the wake channel triggered the lookup.
+	// syncPeerSourceState. Initial stagger is 3..30s and periodic interval is
+	// 15..30m, so receiving peers within 2s proves wake channel triggered lookup.
 	d.state.Store(uint32(Downloading))
-	d.signalDHT()
+	d.dht.signal()
 
 	require.Eventually(t, func() bool {
 		d.peerList.mu.Lock()
@@ -390,15 +390,15 @@ func TestSignalDHTCancelsInFlightLookupOnStop(t *testing.T) {
 	d.private = false
 	// 5s per-query timeout: without stop-cancellation the lookup would stay busy for seconds.
 	d.session.DHT = startDownloadTestDHT(t, dht.WithBootstrapNodes(bhAddr), dht.WithQueryTimeout(5*time.Second))
-	d.dhtWakeCh = make(chan struct{}, 1)
+	d.dht = newDHTSource(d)
 	d.state.Store(uint32(Downloading))
-	d.goBackground(d.dhtPeerLoop)
+	d.goBackground(d.dht.runLoop)
 	t.Cleanup(func() {
 		d.cancel()
 		d.BackgroundWgWait()
 	})
 
-	d.signalDHT()
+	d.dht.signal()
 
 	deadline := time.After(3 * time.Second)
 waitGetPeers:
@@ -415,12 +415,12 @@ waitGetPeers:
 
 	start := time.Now()
 	d.state.Store(uint32(Stopped))
-	d.signalDHT()
+	d.dht.signal()
 
 	require.Eventually(t, func() bool {
-		d.dhtLookupMu.Lock()
-		defer d.dhtLookupMu.Unlock()
-		return d.dhtLookupCancel == nil
+		d.dht.lookupMu.Lock()
+		defer d.dht.lookupMu.Unlock()
+		return d.dht.lookupCancel == nil
 	}, time.Second, 10*time.Millisecond, "in-flight DHT lookup must be canceled on Stop, not run until queryTimeout")
 	assert.Less(t, time.Since(start), time.Second, "lookup cancellation latency must be far below 5s queryTimeout")
 }
