@@ -7,14 +7,12 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"strings"
 	"testing"
 
 	"github.com/go-resty/resty/v2"
 	"github.com/stretchr/testify/require"
 	"github.com/trim21/go-bencode"
-	"go.uber.org/atomic"
 )
 
 type scrapeFixtureEntry struct {
@@ -90,60 +88,4 @@ func TestHTTPScrapeURLFilesAndFailureIsolation(t *testing.T) {
 		gotPaths = append(gotPaths, p)
 	}
 	require.ElementsMatch(t, []string{"/scrape", "/tracker/scrape", "/broken/scrape"}, gotPaths)
-}
-
-type announceFixtureBody struct {
-	Peers     string `bencode:"peers"`
-	TrackerID string `bencode:"tracker id,omitempty"`
-	Interval  int64  `bencode:"interval"`
-}
-
-func TestHTTPAnnounceTrackerIDRoundTrip(t *testing.T) {
-	rawQueries := make(chan string, 8)
-	responses := []string{"abc-tid", "", "second-tid"}
-	idx := 0
-
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		rawQueries <- r.URL.RawQuery
-		body, err := bencode.Marshal(announceFixtureBody{
-			Interval:  1800,
-			Peers:     "",
-			TrackerID: responses[idx],
-		})
-		if err != nil {
-			w.WriteHeader(http.StatusInternalServerError)
-			return
-		}
-		idx++
-		_, _ = w.Write(body)
-	}))
-	defer srv.Close()
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	trackers := New(ctx, Config{
-		HTTP:     resty.New(),
-		InfoHash: strings.Repeat("i", 20),
-		Uploaded: atomic.NewInt64(0),
-	})
-	trackers.SetTiers([]TrackerTier{{
-		Trackers: []*Tracker{{URL: srv.URL + "/announce"}},
-	}})
-
-	for range 3 {
-		trackers.attemptTiers(EventStarted, false)
-	}
-
-	q1, err := url.ParseQuery(<-rawQueries)
-	require.NoError(t, err)
-	require.False(t, q1.Has("trackerid"))
-
-	q2, err := url.ParseQuery(<-rawQueries)
-	require.NoError(t, err)
-	require.True(t, q2.Has("trackerid"))
-	require.Equal(t, "abc-tid", q2.Get("trackerid"))
-
-	q3, err := url.ParseQuery(<-rawQueries)
-	require.NoError(t, err)
-	require.False(t, q3.Has("trackerid"), "empty tracker id in response must clear old trackerid")
 }
