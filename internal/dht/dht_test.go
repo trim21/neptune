@@ -367,3 +367,64 @@ func TestAnnounceImpliedPortNonZeroUsesSourcePort(t *testing.T) {
 	assert.Contains(t, b.storage.get(string(infoHash[:]), time.Now()), want,
 		"non-zero implied_port must store UDP source port, not explicit port field")
 }
+
+func TestGetPeersDropsInvalidAndDuplicateCompactValues(t *testing.T) {
+	conn, err := (&net.ListenConfig{}).ListenPacket(context.Background(), "udp4", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = conn.Close() })
+
+	nodeID := NodeID{9, 8, 7, 6, 5}
+	wantPeer := netip.AddrPortFrom(netip.AddrFrom4([4]byte{10, 1, 2, 3}), 6881)
+	zeroPort := string([]byte{10, 1, 2, 3, 0, 0})
+	unspecified := string([]byte{0, 0, 0, 0, 0x1a, 0xe1})
+	values := []string{compactValueString(wantPeer), compactValueString(wantPeer), zeroPort, unspecified}
+
+	go func() {
+		buf := make([]byte, 65536)
+		for {
+			n, raddr, readErr := conn.ReadFrom(buf)
+			if readErr != nil {
+				return
+			}
+			pkt := buf[:n]
+			var hdr struct {
+				T string `bencode:"t"`
+				Q string `bencode:"q"`
+			}
+			if decErr := bencode.UnmarshalRelaxed(pkt, &hdr); decErr != nil || hdr.T == "" {
+				continue
+			}
+
+			b := []byte{'d'}
+			b = bencode.AppendStr(b, "r")
+			b = append(b, 'd')
+			b = bencode.AppendStr(b, "id")
+			b = bencode.AppendBytes(b, nodeID[:])
+			if hdr.Q == "get_peers" {
+				b = bencode.AppendStr(b, "values")
+				b = append(b, 'l')
+				for _, v := range values {
+					b = bencode.AppendStr(b, v)
+				}
+				b = append(b, 'e')
+			}
+			b = append(b, 'e')
+			b = bencode.AppendStr(b, "t")
+			b = bencode.AppendStr(b, hdr.T)
+			b = bencode.AppendStr(b, "y")
+			b = bencode.AppendStr(b, "r")
+			b = append(b, 'e')
+			_, _ = conn.WriteTo(b, raddr)
+		}
+	}()
+
+	fakeAddr := netip.AddrPortFrom(netip.AddrFrom4([4]byte{127, 0, 0, 1}), uint16(conn.LocalAddr().(*net.UDPAddr).Port))
+	d := startLocalDHT(t, WithBootstrapNodes(fakeAddr), WithQueryTimeout(time.Second))
+	require.Eventually(t, func() bool { return d.RoutingTableSize() >= 1 }, 3*time.Second, 10*time.Millisecond)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	peers, err := d.GetPeers(ctx, [20]byte{1, 2, 3})
+	require.NoError(t, err)
+	assert.Equal(t, []netip.AddrPort{wantPeer}, peers)
+}

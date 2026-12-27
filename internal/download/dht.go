@@ -6,7 +6,6 @@ package download
 import (
 	"context"
 	"math/rand/v2"
-	"net/netip"
 	"sync"
 	"time"
 
@@ -140,21 +139,9 @@ func (s *dhtSource) lookupOnce(ctx context.Context) {
 		return
 	}
 
-	seen := make(map[netip.AddrPort]struct{}, len(peers))
-	dp := make([]tracker.DiscoveredPeer, 0, len(peers))
-	for _, addr := range peers {
-		if !addr.IsValid() || addr.Port() == 0 || addr.Addr().IsUnspecified() {
-			continue
-		}
-		addr = netip.AddrPortFrom(addr.Addr().Unmap(), addr.Port())
-		if _, dup := seen[addr]; dup {
-			continue
-		}
-		seen[addr] = struct{}{}
-		dp = append(dp, tracker.DiscoveredPeer{AddrPort: addr, Source: tracker.PeerSourceDHT})
-	}
-	if len(dp) == 0 {
-		return
+	dp := make([]tracker.DiscoveredPeer, len(peers))
+	for i, addr := range peers {
+		dp[i] = tracker.DiscoveredPeer{AddrPort: addr, Source: tracker.PeerSourceDHT}
 	}
 
 	select {

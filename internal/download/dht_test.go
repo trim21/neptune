@@ -424,3 +424,137 @@ waitGetPeers:
 	}, time.Second, 10*time.Millisecond, "in-flight DHT lookup must be canceled on Stop, not run until queryTimeout")
 	assert.Less(t, time.Since(start), time.Second, "lookup cancellation latency must be far below 5s queryTimeout")
 }
+
+func runFakeGetPeersListener(t *testing.T, values []string) netip.AddrPort {
+	t.Helper()
+	conn, err := (&net.ListenConfig{}).ListenPacket(context.Background(), "udp4", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = conn.Close() })
+
+	nodeID := [20]byte{7, 7, 7, 7}
+	go func() {
+		buf := make([]byte, 65536)
+		for {
+			n, raddr, err := conn.ReadFrom(buf)
+			if err != nil {
+				return
+			}
+			var hdr struct {
+				T string `bencode:"t"`
+				Q string `bencode:"q"`
+			}
+			if err := bencode.UnmarshalRelaxed(buf[:n], &hdr); err != nil || hdr.T == "" {
+				continue
+			}
+			if hdr.Q == "ping" {
+				_, _ = conn.WriteTo(fakePongPacket(hdr.T, nodeID), raddr)
+				continue
+			}
+			if hdr.Q != "get_peers" {
+				continue
+			}
+			b := []byte{'d'}
+			b = bencode.AppendStr(b, "r")
+			b = append(b, 'd')
+			b = bencode.AppendStr(b, "id")
+			b = bencode.AppendBytes(b, nodeID[:])
+			b = bencode.AppendStr(b, "values")
+			b = append(b, 'l')
+			for _, v := range values {
+				b = bencode.AppendStr(b, v)
+			}
+			b = append(b, 'e')
+			b = append(b, 'e')
+			b = bencode.AppendStr(b, "t")
+			b = bencode.AppendStr(b, hdr.T)
+			b = bencode.AppendStr(b, "y")
+			b = bencode.AppendStr(b, "r")
+			b = append(b, 'e')
+			_, _ = conn.WriteTo(b, raddr)
+		}
+	}()
+
+	return netip.AddrPortFrom(netip.AddrFrom4([4]byte{127, 0, 0, 1}), uint16(conn.LocalAddr().(*net.UDPAddr).Port))
+}
+
+func TestDHTLookupOnceEmptyResultAndFullPeersCh(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	bootstrapWith := func(t *testing.T, fakeAddr netip.AddrPort) *Download {
+		d := newTestDownload(t, 4, 1, piece_store.NewMemStore)
+		d.private = false
+		d.info.Hash = metainfo.Hash{5, 5, 5}
+		d.session.DHT = startDownloadTestDHT(t, dht.WithBootstrapNodes(fakeAddr))
+		require.Eventually(t, func() bool { return d.session.DHT.RoutingTableSize() >= 1 },
+			3*time.Second, 10*time.Millisecond, "must bootstrap from fake DHT node")
+		d.peersCh = make(chan []tracker.DiscoveredPeer, 1)
+		d.dht = newDHTSource(d)
+		return d
+	}
+
+	t.Run("empty lookup result emits nothing to peersCh", func(t *testing.T) {
+		fakeAddr := runFakeGetPeersListener(t, []string{})
+		d := bootstrapWith(t, fakeAddr)
+
+		d.dht.lookupOnce(ctx)
+		assert.Empty(t, d.peersCh)
+	})
+
+	t.Run("full peersCh does not block lookup past ctx deadline", func(t *testing.T) {
+		want := string([]byte{10, 4, 5, 6, 0x1a, 0xe1})
+		fakeAddr := runFakeGetPeersListener(t, []string{want})
+		d := bootstrapWith(t, fakeAddr)
+		d.dht = newDHTSource(d)
+
+		existing := tracker.DiscoveredPeer{AddrPort: netip.AddrPortFrom(netip.AddrFrom4([4]byte{192, 0, 2, 9}), 1)}
+		d.peersCh <- []tracker.DiscoveredPeer{existing}
+
+		lookupCtx, lookupCancel := context.WithTimeout(ctx, 200*time.Millisecond)
+		defer lookupCancel()
+		start := time.Now()
+		d.dht.lookupOnce(lookupCtx)
+		assert.Less(t, time.Since(start), 2*time.Second, "lookupOnce must unblock when ctx expires even with full peersCh")
+
+		select {
+		case got := <-d.peersCh:
+			assert.Equal(t, []tracker.DiscoveredPeer{existing}, got, "peersCh contents must be untouched when blocked")
+		default:
+			t.Fatal("peersCh should still hold the pre-existing entry")
+		}
+	})
+}
+
+func TestDHTSourceRunLoopExitsOnContextCancel(t *testing.T) {
+	d := newTestDownload(t, 4, 1, piece_store.NewMemStore)
+	d.private = false
+	d.session.DHT = startDownloadTestDHT(t)
+	d.state.Store(uint32(Downloading))
+	d.dht = newDHTSource(d)
+
+	d.goBackground(d.dht.runLoop)
+	d.cancel()
+
+	done := make(chan struct{})
+	go func() {
+		d.BackgroundWgWait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("dhtSource.runLoop must exit promptly when download ctx is canceled")
+	}
+}
+
+func TestDownloadReannounceAlsoSignalsDHT(t *testing.T) {
+	d := newTestDownload(t, 4, 1, piece_store.NewMemStore)
+	d.state.Store(uint32(Downloading))
+
+	assert.False(t, d.Reannounce(), "inactive tracker chain returns false")
+	select {
+	case <-d.dht.wakeCh:
+	default:
+		t.Fatal("Reannounce must still wake DHT source even when tracker returns false")
+	}
+}

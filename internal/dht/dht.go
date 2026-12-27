@@ -235,7 +235,8 @@ func (d *DHT) ConsiderNode(addr netip.AddrPort) {
 
 // GetPeers performs an iterative get_peers lookup for infoHash, announces our
 // UDP listening port to the closest token-issuing nodes, and returns discovered
-// peer addresses.
+// peer addresses. Returned peers are deduplicated IPv4 endpoints with a
+// non-unspecified IP and a non-zero port.
 func (d *DHT) GetPeers(ctx context.Context, infoHash [20]byte) ([]netip.AddrPort, error) {
 	if !d.Running() {
 		return nil, errNotDHTRunning
