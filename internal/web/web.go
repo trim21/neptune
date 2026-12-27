@@ -146,7 +146,7 @@ func New(c *client.Client, token string, enableDebug bool) http.Handler {
 	setTorrentConnectionLimit(h, c)
 	getTorrentConnectionLimit(h, c)
 	torrentGetPiecePickStrategy(h, c)
-	// MoveTorrent(h, c)
+	MoveTorrent(h, c)
 
 	var auth = func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
