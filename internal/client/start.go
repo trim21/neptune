@@ -117,57 +117,58 @@ func (c *Client) startListen() error {
 	l = conntrack.NewListener(l, conntrack.TrackWithTracing(), conntrack.TrackWithName("p2p"))
 
 	go c.handleConn()
+	go c.acceptLoop(l)
+	return nil
+}
 
-	go func() {
-		for {
-			// it may only return timeout error, so we can ignore this
-			// _ = c.session.ConnSem.Acquire(context.Background(), 1)
-			conn, err := l.Accept()
+func (c *Client) acceptLoop(l net.Listener) {
+	for {
+		conn, err := l.Accept()
+		if err != nil {
+			if c.session.Ctx.Err() != nil {
+				return
+			}
+			continue
+		}
+
+		if !c.session.ConnSem.TryAcquire(1) {
+			_ = conn.Close()
+			continue
+		}
+
+		// peers is wrapped by conntrack, so we need to cast it with interface
+		if tcp, ok := conn.(interface{ SetLinger(sec int) error }); ok {
+			_ = tcp.SetLinger(0)
+		}
+
+		_ = conn.SetDeadline(time.Now().Add(inboundHandshakeTimeout))
+
+		c.session.ConnCount.Add(1)
+
+		go func() {
+			keysPtr := c.mseKeys.Load()
+			if keysPtr == nil {
+				c.session.ConnSem.Release(1)
+				c.session.ConnCount.Sub(1)
+				_ = conn.Close()
+				return
+			}
+			keys := *keysPtr
+			rwc, method, err := mse.NewAccept(conn, keys, c.session.MSESelector)
 			if err != nil {
 				c.session.ConnSem.Release(1)
-				continue
-			}
-
-			if !c.session.ConnSem.TryAcquire(1) {
+				c.session.ConnCount.Sub(1)
 				_ = conn.Close()
-				continue
+				return
 			}
 
-			// peers is wrapped by conntrack, so we need to cast it with interface
-			if tcp, ok := conn.(interface{ SetLinger(sec int) error }); ok {
-				_ = tcp.SetLinger(0)
+			c.connChan <- incomingConn{
+				addr:      lo.Must(netip.ParseAddrPort(conn.RemoteAddr().String())),
+				conn:      rwc,
+				encrypted: method == mse.CryptoMethodRC4,
 			}
-
-			_ = conn.SetDeadline(time.Now().Add(inboundHandshakeTimeout))
-
-			c.session.ConnCount.Add(1)
-
-			go func() {
-				keysPtr := c.mseKeys.Load()
-				if keysPtr == nil {
-					c.session.ConnSem.Release(1)
-					c.session.ConnCount.Sub(1)
-					_ = conn.Close()
-					return
-				}
-				keys := *keysPtr
-				rwc, method, err := mse.NewAccept(conn, keys, c.session.MSESelector)
-				if err != nil {
-					c.session.ConnSem.Release(1)
-					c.session.ConnCount.Sub(1)
-					_ = conn.Close()
-					return
-				}
-
-				c.connChan <- incomingConn{
-					addr:      lo.Must(netip.ParseAddrPort(conn.RemoteAddr().String())),
-					conn:      rwc,
-					encrypted: method == mse.CryptoMethodRC4,
-				}
-			}()
-		}
-	}()
-	return nil
+		}()
+	}
 }
 
 func (c *Client) handleConn() {
