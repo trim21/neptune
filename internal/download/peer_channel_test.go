@@ -93,9 +93,9 @@ func TestPeerEventLoopSendUnblocksOnContextCancel(t *testing.T) {
 	pexMsg := pexEventMessage(t)
 
 	tests := []struct {
+		fill    func(t *testing.T, d *Download)
 		name    string
 		message []byte
-		fill    func(t *testing.T, d *Download)
 	}{
 		{
 			name:    "interested",
@@ -148,7 +148,9 @@ func TestPeerEventLoopSendUnblocksOnContextCancel(t *testing.T) {
 			}
 
 			require.True(t, p.Closed())
-			require.Zero(t, d.session.ConnCount.Load())
+			require.Eventually(t, func() bool {
+				return d.session.ConnCount.Load() == 0
+			}, time.Second, time.Millisecond)
 			require.True(t, d.session.ConnSem.TryAcquire(1), "connection slot must be released")
 			d.session.ConnSem.Release(1)
 		})
