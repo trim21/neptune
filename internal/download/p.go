@@ -1036,10 +1036,9 @@ func (p *peerImpl) start(skipHandshake bool) {
 
 			p.allowFast.Set(event.Index)
 		case proto.Port:
-			if p.d.private { // client should not enable dht on private torrent
-				return
+			if !p.d.private && p.d.session.DHT != nil {
+				p.d.session.DHT.AddPeer(netip.AddrPortFrom(p.Address.Addr(), event.Port))
 			}
-			p.d.session.DHT.AddPeer(netip.AddrPortFrom(p.Address.Addr(), event.Port))
 		case proto.Suggest:
 		// currently ignored and unsupported
 		case proto.BitCometExtension:
