@@ -86,6 +86,7 @@ func SourceRank(source PeerSource) int {
 type AnnounceResponse struct {
 	Err           error
 	FailedReason  string
+	TrackerID     string
 	Peers         []netip.AddrPort
 	Interval      time.Duration
 	MinInterval   time.Duration
@@ -109,6 +110,7 @@ type Tracker struct {
 	Err              error
 	URL              string
 	FailureMessage   string
+	trackerID        string
 	Interval         time.Duration
 	PeerCount        int
 	// failedCount counts consecutive failed attempts. A successful response
@@ -529,6 +531,7 @@ func (t *Trackers) Replace(replacements map[string]string) {
 				}
 				tr.URL = newURL
 				tr.Err = nil
+				tr.trackerID = ""
 				tr.FailureMessage = ""
 				tr.failedCount = 0
 				tr.LastAnnounceTime = time.Time{}
@@ -616,8 +619,9 @@ func (t *Trackers) IsActive() bool {
 // chain is already inactive and the pending state has been cleared.
 func (t *Trackers) Shutdown() {
 	type stoppedTracker struct {
-		tr  *Tracker
-		url string
+		tr        *Tracker
+		url       string
+		trackerID string
 	}
 	t.mu.Lock()
 	t.active = false
@@ -629,7 +633,7 @@ func (t *Trackers) Shutdown() {
 	for _, tier := range t.tiers {
 		for _, tr := range tier.Trackers {
 			if tr.everAttempted.Load() {
-				trackers = append(trackers, stoppedTracker{tr: tr, url: tr.URL})
+				trackers = append(trackers, stoppedTracker{tr: tr, url: tr.URL, trackerID: tr.trackerID})
 			}
 		}
 	}
@@ -638,7 +642,7 @@ func (t *Trackers) Shutdown() {
 
 	for _, item := range trackers {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		res := t.announceWithContext(ctx, item.url, EventStopped, 5*time.Second)
+		res := t.announceWithContext(ctx, item.url, item.trackerID, EventStopped, 5*time.Second)
 		cancel()
 
 		if res.Err != nil {
@@ -885,6 +889,7 @@ func (t *Trackers) attemptTiers(event AnnounceEvent, useEarliest bool) {
 		}
 		attempts := make([]attempt, len(tier.Trackers))
 		urls := make([]string, len(tier.Trackers))
+		trackerIDs := make([]string, len(tier.Trackers))
 		skippedAlive := false
 
 		// Read scheduling fields and URLs under the lock: Replace can rewrite
@@ -892,6 +897,7 @@ func (t *Trackers) attemptTiers(event AnnounceEvent, useEarliest bool) {
 		t.mu.RLock()
 		for j, tr := range tier.Trackers {
 			urls[j] = tr.URL
+			trackerIDs[j] = tr.trackerID
 			if event != "" {
 				continue
 			}
@@ -924,7 +930,7 @@ func (t *Trackers) attemptTiers(event AnnounceEvent, useEarliest bool) {
 			go func(j int, tr *Tracker) {
 				defer wg.Done()
 				tr.everAttempted.Store(true)
-				attempts[j].resp = t.announceWithContext(t.ctx, urls[j], event, 15*time.Second)
+				attempts[j].resp = t.announceWithContext(t.ctx, urls[j], trackerIDs[j], event, 15*time.Second)
 			}(j, tr)
 		}
 		wg.Wait()
@@ -995,6 +1001,8 @@ func (t *Trackers) applyAnnounceResult(tr *Tracker, r AnnounceResponse) {
 		return
 	}
 	tr.failedCount = 0
+	tr.trackerID = r.TrackerID
+
 	interval, minDelta := computeIntervals(r)
 	tr.EarliestAnnounce = now.Add(minDelta)
 	tr.Interval = interval
@@ -1044,15 +1052,16 @@ func (t *Trackers) containsTrackerLocked(tr *Tracker) bool {
 // on the tracker side and are skipped.
 func (t *Trackers) announceStopped() {
 	type stoppedTracker struct {
-		tr  *Tracker
-		url string
+		tr        *Tracker
+		url       string
+		trackerID string
 	}
 	t.mu.RLock()
 	var trackers []stoppedTracker
 	for _, tier := range t.tiers {
 		for _, tr := range tier.Trackers {
 			if tr.everAttempted.Load() {
-				trackers = append(trackers, stoppedTracker{tr: tr, url: tr.URL})
+				trackers = append(trackers, stoppedTracker{tr: tr, url: tr.URL, trackerID: tr.trackerID})
 			}
 		}
 	}
@@ -1063,7 +1072,7 @@ func (t *Trackers) announceStopped() {
 		wg.Add(1)
 		go func(item stoppedTracker) {
 			defer wg.Done()
-			res := t.announceWithContext(t.ctx, item.url, EventStopped, 15*time.Second)
+			res := t.announceWithContext(t.ctx, item.url, item.trackerID, EventStopped, 15*time.Second)
 			if res.Err != nil {
 				t.mu.Lock()
 				if t.containsTrackerLocked(item.tr) {
@@ -1140,7 +1149,7 @@ func jitterInterval(interval, minDelta time.Duration) time.Duration {
 	return jittered
 }
 
-func (t *Trackers) announceWithContext(acquireCtx context.Context, rawURL string, event AnnounceEvent, timeout time.Duration) AnnounceResponse {
+func (t *Trackers) announceWithContext(acquireCtx context.Context, rawURL, trackerID string, event AnnounceEvent, timeout time.Duration) AnnounceResponse {
 	u, err := url.Parse(rawURL)
 	if err != nil {
 		return AnnounceResponse{Err: errgo.Wrap(err, "invalid tracker url")}
@@ -1148,11 +1157,11 @@ func (t *Trackers) announceWithContext(acquireCtx context.Context, rawURL string
 	if u.Scheme == "udp" {
 		return t.announceUDP(acquireCtx, u, event, timeout)
 	}
-	return t.announceHTTP(acquireCtx, rawURL, event, timeout)
+	return t.announceHTTP(acquireCtx, rawURL, trackerID, event, timeout)
 }
 
-func (t *Trackers) announceHTTP(acquireCtx context.Context, url string, event AnnounceEvent, timeout time.Duration) AnnounceResponse {
-	resp, err := t.announceReqWithSem(acquireCtx, event, url, timeout)
+func (t *Trackers) announceHTTP(acquireCtx context.Context, url, trackerID string, event AnnounceEvent, timeout time.Duration) AnnounceResponse {
+	resp, err := t.announceReqWithSem(acquireCtx, event, url, trackerID, timeout)
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) {
 			return AnnounceResponse{Err: errors.New("http request timeout")}
@@ -1173,6 +1182,7 @@ func (t *Trackers) announceHTTP(acquireCtx context.Context, url string, event An
 		Interval:     time.Second * time.Duration(r.Interval),
 		MinInterval:  time.Second * time.Duration(r.MinInterval),
 		FailedReason: r.FailureReason,
+		TrackerID:    r.TrackerID,
 	}
 	if r.Complete != nil {
 		result.Seeders = *r.Complete
@@ -1247,7 +1257,7 @@ func (t *Trackers) announceHTTP(acquireCtx context.Context, url string, event An
 // semaphore slot never consumes the request's timeout budget: a congested
 // semaphore delays the announce instead of failing it. Callers that must bound
 // the total wait (e.g. Shutdown) pass a pre-timed context instead.
-func (t *Trackers) announceReqWithSem(acquireCtx context.Context, event AnnounceEvent, url string, timeout time.Duration) (*resty.Response, error) {
+func (t *Trackers) announceReqWithSem(acquireCtx context.Context, event AnnounceEvent, url, trackerID string, timeout time.Duration) (*resty.Response, error) {
 	if t.trackerSem != nil {
 		if err := t.trackerSem.Acquire(acquireCtx, 1); err != nil {
 			return nil, err
@@ -1258,7 +1268,11 @@ func (t *Trackers) announceReqWithSem(acquireCtx context.Context, event Announce
 	reqCtx, cancel := context.WithTimeout(acquireCtx, timeout)
 	defer cancel()
 
-	return t.announceReq(reqCtx, event).Get(url)
+	req := t.announceReq(reqCtx, event)
+	if trackerID != "" {
+		req.SetQueryParam("trackerid", trackerID)
+	}
+	return req.Get(url)
 }
 
 func (t *Trackers) announceReq(ctx context.Context, event AnnounceEvent) *resty.Request {
@@ -1288,6 +1302,7 @@ type trackerAnnounceResponse struct {
 	Complete      *int             `bencode:"complete"`
 	Incomplete    *int             `bencode:"incomplete"`
 	FailureReason string           `bencode:"failure reason"`
+	TrackerID     string           `bencode:"tracker id"`
 	Peers         bencode.RawBytes `bencode:"peers"`
 	Peers6        bencode.RawBytes `bencode:"peers6"`
 	Interval      int64            `bencode:"interval"`

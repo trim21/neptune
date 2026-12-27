@@ -119,7 +119,7 @@ func TestUDPAnnounceConnectAndReuse(t *testing.T) {
 	udpURL := "udp://" + addr + "/announce"
 
 	for range 2 {
-		res := trackers.announceWithContext(ctx, udpURL, EventStarted, 2*time.Second)
+		res := trackers.announceWithContext(ctx, udpURL, "", EventStarted, 2*time.Second)
 		require.NoError(t, res.Err)
 		require.Equal(t, 1800*time.Second, res.Interval)
 		require.Equal(t, 42, res.Seeders)
@@ -172,7 +172,7 @@ func TestUDPAnnounceBinaryFieldsEncoding(t *testing.T) {
 		{EventStopped, 3},
 	}
 	for _, tc := range events {
-		res := trackers.announceWithContext(ctx, udpURL, tc.event, 2*time.Second)
+		res := trackers.announceWithContext(ctx, udpURL, "", tc.event, 2*time.Second)
 		require.NoError(t, res.Err)
 	}
 
@@ -217,7 +217,7 @@ func TestUDPAnnounceIgnoresWrongTransactionID(t *testing.T) {
 	defer cancel()
 	trackers := newUDPTestTrackers(ctx, strings.Repeat("h", 20), strings.Repeat("p", 20))
 
-	res := trackers.announceWithContext(ctx, "udp://"+addr, "", 2*time.Second)
+	res := trackers.announceWithContext(ctx, "udp://"+addr, "", "", 2*time.Second)
 	require.NoError(t, res.Err)
 	require.Equal(t, 777*time.Second, res.Interval)
 }
@@ -240,7 +240,7 @@ func TestUDPAnnounceAction3ErrorBackoff(t *testing.T) {
 	trackers := newUDPTestTrackers(ctx, strings.Repeat("h", 20), strings.Repeat("p", 20))
 	udpURL := "udp://" + addr + "/announce"
 
-	res := trackers.announceWithContext(ctx, udpURL, "", 2*time.Second)
+	res := trackers.announceWithContext(ctx, udpURL, "", "", 2*time.Second)
 	require.Error(t, res.Err)
 	require.Contains(t, res.Err.Error(), serverMsg)
 
@@ -270,7 +270,7 @@ func TestUDPAnnounceMalformedResponses(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		trackers := newUDPTestTrackers(ctx, infoHash, peerID)
-		res := trackers.announceWithContext(ctx, "udp://"+addr, "", 2*time.Second)
+		res := trackers.announceWithContext(ctx, "udp://"+addr, "", "", 2*time.Second)
 		require.Error(t, res.Err)
 	})
 
@@ -294,10 +294,10 @@ func TestUDPAnnounceMalformedResponses(t *testing.T) {
 		defer cancel()
 		trackers := newUDPTestTrackers(ctx, infoHash, peerID)
 
-		res := trackers.announceWithContext(ctx, "udp://"+addr, "", 2*time.Second)
+		res := trackers.announceWithContext(ctx, "udp://"+addr, "", "", 2*time.Second)
 		require.Error(t, res.Err)
 
-		res = trackers.announceWithContext(ctx, "udp://"+addr, "", 2*time.Second)
+		res = trackers.announceWithContext(ctx, "udp://"+addr, "", "", 2*time.Second)
 		require.NoError(t, res.Err)
 		require.Equal(t, int32(2), connects.Load(), "connection_id must be re-established after protocol failure")
 	})
@@ -313,7 +313,7 @@ func TestUDPAnnounceMalformedResponses(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		trackers := newUDPTestTrackers(ctx, infoHash, peerID)
-		res := trackers.announceWithContext(ctx, "udp://"+addr, "", 2*time.Second)
+		res := trackers.announceWithContext(ctx, "udp://"+addr, "", "", 2*time.Second)
 		require.Error(t, res.Err)
 	})
 
@@ -328,7 +328,7 @@ func TestUDPAnnounceMalformedResponses(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		trackers := newUDPTestTrackers(ctx, infoHash, peerID)
-		res := trackers.announceWithContext(ctx, "udp://"+addr, "", 2*time.Second)
+		res := trackers.announceWithContext(ctx, "udp://"+addr, "", "", 2*time.Second)
 		require.NoError(t, res.Err)
 		require.Len(t, res.Peers, 1)
 	})
@@ -350,7 +350,7 @@ func TestUDPAnnounceContextCancelAndTimeout(t *testing.T) {
 
 		done := make(chan AnnounceResponse, 1)
 		go func() {
-			done <- trackers.announceWithContext(ctx, udpURL, "", 15*time.Second)
+			done <- trackers.announceWithContext(ctx, udpURL, "", "", 15*time.Second)
 		}()
 
 		time.Sleep(50 * time.Millisecond)
@@ -371,7 +371,7 @@ func TestUDPAnnounceContextCancelAndTimeout(t *testing.T) {
 		trackers := newUDPTestTrackers(ctx, strings.Repeat("h", 20), strings.Repeat("p", 20))
 
 		start := time.Now()
-		res := trackers.announceWithContext(ctx, udpURL, "", 15*time.Second)
+		res := trackers.announceWithContext(ctx, udpURL, "", "", 15*time.Second)
 		require.Error(t, res.Err)
 		require.ErrorIs(t, res.Err, context.DeadlineExceeded)
 		require.Less(t, time.Since(start), 2*time.Second)
