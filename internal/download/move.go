@@ -19,6 +19,7 @@ type moveJob struct {
 	cancel        context.CancelFunc
 	target        string
 	originalState State
+	id            uint64
 }
 
 func (d *Download) startMove(target string) (moveJob, error) {
@@ -39,6 +40,8 @@ func (d *Download) startMove(target string) (moveJob, error) {
 
 	ctx, cancel := context.WithCancel(d.ctx)
 	d.moveCancelMu.Lock()
+	d.moveSeq++
+	id := d.moveSeq
 	d.moveCancel = cancel
 	d.pieceDownloadRate.Reset()
 	d.moveCancelMu.Unlock()
@@ -46,7 +49,7 @@ func (d *Download) startMove(target string) (moveJob, error) {
 		cancel()
 	}
 
-	return moveJob{target: targetAbs, originalState: originalState, ctx: ctx, cancel: cancel}, nil
+	return moveJob{target: targetAbs, originalState: originalState, ctx: ctx, cancel: cancel, id: id}, nil
 }
 
 func (d *Download) runMove(job moveJob) error {
@@ -55,7 +58,9 @@ func (d *Download) runMove(job moveJob) error {
 		job.cancel()
 		d.pieceDownloadRate.Reset()
 		d.moveCancelMu.Lock()
-		d.moveCancel = nil
+		if d.moveSeq == job.id {
+			d.moveCancel = nil
+		}
 		d.moveCancelMu.Unlock()
 		if !finished {
 			d.finishMove(job.originalState)

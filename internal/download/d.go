@@ -231,6 +231,7 @@ type Download struct {
 	selectedFilesSet       *bm.Bitmap         // Never nil.
 	corruptedPieces        map[uint32]int     // Never nil.
 	moveCancel             context.CancelFunc // nil unless a move operation is in progress
+	moveSeq                uint64             // incremented on each move start; guarded by moveCancelMu
 	s                      downloadState
 	info                   meta.Info
 	backgroundWg           sync.WaitGroup
