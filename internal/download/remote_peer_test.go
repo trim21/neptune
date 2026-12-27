@@ -254,7 +254,7 @@ func pipePeer(d *Download, addr netip.AddrPort, pieces *bm.Bitmap, peerID proto.
 	_ = d.session.ConnSem.Acquire(d.ctx, 1)
 	d.session.ConnCount.Add(1)
 	local, remote := net.Pipe()
-	go func() { _ = proto.SendHandshake(remote, d.info.Hash, peerID, false) }()
+	go func() { _ = proto.SendHandshake(remote, d.info.Hash, peerID) }()
 	h, err := proto.ReadHandshake(local)
 	if err != nil {
 		local.Close()

@@ -6,8 +6,12 @@
 package download
 
 import (
+	"fmt"
 	"io"
+	"net"
+	"net/netip"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -87,4 +91,40 @@ func TestSetErrorDoesNotPanicOnEOF(t *testing.T) {
 	require.NotEmpty(t, d.ErrorMsg())
 	require.Equal(t, Error, d.GetState())
 	assert.Contains(t, d.ErrorMsg(), "EOF")
+}
+
+// TestPortMessageIgnoredWithoutBreakingPeerLoop is a regression test: with DHT
+// unimplemented (session.DHT was nil), a Port message on a public torrent
+// dereferenced a nil *dht.DHT and panicked the process, while on a private
+// torrent it returned from the peer's main read loop and silently dropped the
+// connection.
+func TestPortMessageIgnoredWithoutBreakingPeerLoop(t *testing.T) {
+	for _, private := range []bool{false, true} {
+		t.Run(fmt.Sprintf("private=%v", private), func(t *testing.T) {
+			d := newTestDownload(t, 4, 1, piece_store.NewMemStore)
+			d.private = private
+
+			local, remote := net.Pipe()
+			t.Cleanup(func() { _ = remote.Close() })
+			require.True(t, d.session.ConnSem.TryAcquire(1))
+			d.session.ConnCount.Add(1)
+
+			h := proto.Handshake{InfoHash: d.info.Hash, DhtEnabled: true}
+			p := NewIncomingPeer(local, d, netip.MustParseAddrPort("10.0.0.2:6881"), h, false)
+			t.Cleanup(p.Close)
+
+			require.NoError(t, remote.SetDeadline(time.Now().Add(5*time.Second)))
+			remoteH, err := proto.ReadHandshake(remote)
+			require.NoError(t, err)
+			require.False(t, remoteH.DhtEnabled)
+
+			// Peer claims DHT support and sends a DHT Port message, then a normal Have.
+			require.NoError(t, proto.SendPort(remote, 51413))
+			require.NoError(t, proto.SendHave(remote, 2))
+
+			require.Eventually(t, func() bool {
+				return p.PeerBitmap().Contains(2)
+			}, 2*time.Second, 5*time.Millisecond, "peer loop must keep processing messages after Port")
+		})
+	}
 }

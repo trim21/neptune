@@ -65,7 +65,7 @@ func TestConnectPeerFallbackToPlaintext(t *testing.T) {
 			serverErr <- hErr
 			return
 		}
-		serverErr <- proto.SendHandshake(c2, h.InfoHash, testOutgoingPeerID, false)
+		serverErr <- proto.SendHandshake(c2, h.InfoHash, testOutgoingPeerID)
 	}()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -86,7 +86,7 @@ func TestConnectPeerFallbackToPlaintext(t *testing.T) {
 	}()
 
 	// Plaintext handshake on the fresh connection (normally done by the peer).
-	require.NoError(t, proto.SendHandshake(pc.conn, d.info.Hash, testOutgoingPeerID, d.private))
+	require.NoError(t, proto.SendHandshake(pc.conn, d.info.Hash, testOutgoingPeerID))
 	h, err := proto.ReadHandshake(pc.conn)
 	require.NoError(t, err)
 	require.Equal(t, d.info.Hash, h.InfoHash)

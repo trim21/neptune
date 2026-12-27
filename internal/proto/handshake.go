@@ -34,8 +34,8 @@ var fastExtensionEnabled = genReversedFlag(7, 0x04)
 // reserved_byte[5] & 0x10.
 var exchangeExtensionEnabled = genReversedFlag(5, 0x10)
 
-var privateHandshakeBytes = ro.B(binary.BigEndian.AppendUint64(nil, exchangeExtensionEnabled|fastExtensionEnabled))
-var publicHandshakeBytes = ro.B(binary.BigEndian.AppendUint64(nil, exchangeExtensionEnabled|fastExtensionEnabled|dhtEnabled))
+// dhtEnabled is deliberately not advertised until a DHT node is implemented.
+var handshakeBytes = ro.B(binary.BigEndian.AppendUint64(nil, exchangeExtensionEnabled|fastExtensionEnabled))
 
 // SendHandshake = <pStrlen><pStr><reserved><info_hash><peer_id>
 // - pStrlen = length of pStr (1 byte)
@@ -45,19 +45,13 @@ var publicHandshakeBytes = ro.B(binary.BigEndian.AppendUint64(nil, exchangeExten
 // - peer_id = unique identifier of the Peer (20 bytes)
 //
 // Total length = payload length = 49 + len(pstr) = 68 bytes (for BitTorrent v1).
-func SendHandshake(conn io.Writer, infoHash, peerID [20]byte, private bool) error {
+func SendHandshake(conn io.Writer, infoHash, peerID [20]byte) error {
 	_, err := handshakePstrV1.WriteTo(conn)
 	if err != nil {
 		return err
 	}
 
-	if private {
-		_, err = privateHandshakeBytes.WriteTo(conn)
-	} else {
-		_, err = publicHandshakeBytes.WriteTo(conn)
-	}
-
-	if err != nil {
+	if _, err = handshakeBytes.WriteTo(conn); err != nil {
 		return err
 	}
 

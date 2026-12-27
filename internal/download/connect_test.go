@@ -493,7 +493,7 @@ func TestConnectLoopExitsOnClose(t *testing.T) {
 			handshakeErr <- hErr
 			return
 		}
-		handshakeErr <- proto.SendHandshake(c, h.InfoHash, testOutgoingPeerID, false)
+		handshakeErr <- proto.SendHandshake(c, h.InfoHash, testOutgoingPeerID)
 		_, _ = io.Copy(io.Discard, c) // holds the connection until closed
 	}()
 
