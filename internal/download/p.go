@@ -898,7 +898,11 @@ func (p *peerImpl) start(skipHandshake bool) {
 		case proto.Interested:
 			p.peerInterested.Store(true)
 			p.d.onPeerInterested(p)
-			p.d.scheduleResponseSignal <- empty.Empty{}
+			select {
+			case p.d.scheduleResponseSignal <- empty.Empty{}:
+			case <-p.ctx.Done():
+				return
+			}
 		case proto.NotInterested:
 			p.peerInterested.Store(false)
 		case proto.Choke:
@@ -986,7 +990,11 @@ func (p *peerImpl) start(skipHandshake bool) {
 					dp = append(dp, tracker.DiscoveredPeer{AddrPort: peer.addrPort, Source: tracker.PeerSourcePEX})
 				}
 				if len(dp) > 0 {
-					p.d.peersCh <- dp
+					select {
+					case p.d.peersCh <- dp:
+					case <-p.ctx.Done():
+						return
+					}
 				}
 				continue
 			}
