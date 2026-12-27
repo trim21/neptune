@@ -5,6 +5,7 @@ package client
 
 import (
 	"bytes"
+	"context"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -23,6 +24,7 @@ import (
 	"github.com/trim21/errgo"
 	"go.uber.org/multierr"
 
+	"neptune/internal/client/tracker"
 	"neptune/internal/download"
 	"neptune/internal/meta"
 	"neptune/internal/metainfo"
@@ -32,7 +34,7 @@ import (
 
 var (
 	errTrackerURLMissingHost = errors.New("tracker url must have a host")
-	errTrackerURLBadScheme   = errors.New("only http/https tracker urls are supported")
+	errTrackerURLBadScheme   = errors.New("only http/https/udp tracker urls are supported")
 )
 
 type MainDataTorrent struct {
@@ -316,7 +318,7 @@ func (c *Client) AddTracker(h metainfo.Hash, trackerURL string, tier int) error 
 	if err != nil {
 		return fmt.Errorf("invalid tracker url: %w", err)
 	}
-	if u.Scheme != "http" && u.Scheme != "https" {
+	if u.Scheme != "http" && u.Scheme != "https" && u.Scheme != "udp" {
 		return fmt.Errorf("%w: %q", errTrackerURLBadScheme, u.Scheme)
 	}
 	if u.Host == "" {
@@ -363,6 +365,20 @@ func (c *Client) Reannounce(h metainfo.Hash) error {
 		return errors.New("reannounce not allowed yet: earliest interval not expired")
 	}
 	return nil
+}
+
+// ScrapeTrackers scrapes all trackers of a torrent. Per-tracker scrape failures
+// are reported in each result's Error field; an error is only returned when the
+// torrent itself does not exist.
+func (c *Client) ScrapeTrackers(ctx context.Context, h metainfo.Hash) ([]tracker.ScrapeResult, error) {
+	c.m.RLock()
+	d, ok := c.downloadMap[h]
+	c.m.RUnlock()
+	if !ok {
+		return nil, fmt.Errorf("torrent %s not exists", h)
+	}
+
+	return d.ScrapeTrackers(ctx), nil
 }
 
 func (c *Client) RemoveTorrent(h metainfo.Hash, removeData bool) error {
