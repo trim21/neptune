@@ -409,7 +409,7 @@ func (d *Download) readPieceRangeCtx(ctx context.Context, req proto.ChunkRequest
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	if !d.HasState(Downloading | Seeding) {
+	if !d.IsActive() {
 		return errUploadPaused
 	}
 
