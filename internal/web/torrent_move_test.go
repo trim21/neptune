@@ -143,7 +143,7 @@ func TestTorrentMoveRPC(t *testing.T) {
 			if err != nil || !bytes.Equal(dstContent, content) {
 				return false
 			}
-			if _, err := os.Stat(filepath.Join(srcDir, fileName)); !os.IsNotExist(err) {
+			if _, statErr := os.Stat(filepath.Join(srcDir, fileName)); !os.IsNotExist(statErr) {
 				return false
 			}
 

@@ -15,10 +15,10 @@ import (
 )
 
 type moveJob struct {
-	target        string
-	originalState State
 	ctx           context.Context
 	cancel        context.CancelFunc
+	target        string
+	originalState State
 }
 
 func (d *Download) startMove(target string) (moveJob, error) {
