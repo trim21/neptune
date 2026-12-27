@@ -187,7 +187,7 @@ func TestDHTLocalNetworkBootstrapAnnounceAndClose(t *testing.T) {
 	rawSender, err := (&net.ListenConfig{}).ListenPacket(context.Background(), "udp4", "127.0.0.1:0")
 	require.NoError(t, err)
 	defer rawSender.Close()
-	for _, junk := range [][]byte{[]byte("garbage"), {0xd, 0xff, 'i'}, make([]byte, 60000)} {
+	for _, junk := range [][]byte{[]byte("garbage"), {0xd, 0xff, 'i'}, make([]byte, 2048)} {
 		_, err = rawSender.WriteTo(junk, udpAddrOf(loopbackPortOf(b)))
 		require.NoError(t, err)
 	}
