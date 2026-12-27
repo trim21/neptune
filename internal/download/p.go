@@ -974,6 +974,9 @@ func (p *peerImpl) start(skipHandshake bool) {
 			}
 
 			if event.ExtensionID == ourPexExtID {
+				if p.d.private || p.d.info.Private {
+					continue
+				}
 				added, _, err := parsePex(event.ExtPex)
 				if err != nil {
 					return
