@@ -112,6 +112,7 @@ func TestUpsertAllRoundTrip(t *testing.T) {
 	s := openTestStore(t)
 
 	at := time.Date(2026, 1, 2, 3, 4, 5, 123456789, time.UTC)
+	ratio, seedSec, idleSec, action := 2.5, int64(3600), int64(0), "remove"
 	want := Resume{
 		BasePath:           "/data",
 		InfoHash:           "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
@@ -133,6 +134,10 @@ func TestUpsertAllRoundTrip(t *testing.T) {
 		State:              ResumeActive,
 		PiecePickStrategy:  1,
 		QueueWeight:        42,
+		SeedRatioLimit:     &ratio,
+		SeedTimeLimitSec:   &seedSec,
+		SeedIdleLimitSec:   &idleSec,
+		SeedLimitAction:    &action,
 	}
 	require.NoError(t, s.Upsert(&want))
 
@@ -160,6 +165,10 @@ func TestUpsertAllRoundTrip(t *testing.T) {
 	require.Equal(t, want.State, got.State)
 	require.Equal(t, want.PiecePickStrategy, got.PiecePickStrategy)
 	require.Equal(t, want.QueueWeight, got.QueueWeight)
+	require.Equal(t, want.SeedRatioLimit, got.SeedRatioLimit)
+	require.Equal(t, want.SeedTimeLimitSec, got.SeedTimeLimitSec)
+	require.Equal(t, want.SeedIdleLimitSec, got.SeedIdleLimitSec)
+	require.Equal(t, want.SeedLimitAction, got.SeedLimitAction)
 
 	n, err := s.Count()
 	require.NoError(t, err)
@@ -204,7 +213,7 @@ func TestMigrateAddsCommentColumnToExistingRows(t *testing.T) {
 
 	var v int
 	require.NoError(t, s.db.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&v))
-	require.Equal(t, 2, v)
+	require.Equal(t, migrations[len(migrations)-1].version, v)
 
 	all, err := s.All()
 	require.NoError(t, err)
@@ -289,4 +298,104 @@ func TestNilFieldsRoundTrip(t *testing.T) {
 	require.Nil(t, all[0].FilePaths)
 	require.Nil(t, all[0].Bitfield)
 	require.Empty(t, all[0].TrackerKey)
+	require.Nil(t, all[0].SeedRatioLimit)
+	require.Nil(t, all[0].SeedTimeLimitSec)
+	require.Nil(t, all[0].SeedIdleLimitSec)
+	require.Nil(t, all[0].SeedLimitAction)
+}
+
+func TestSeedingLimitOverridesClearAndZero(t *testing.T) {
+	s := openTestStore(t)
+
+	ratio, timeSec, idleSec, action := 0.0, int64(0), int64(120), "stop"
+	r := &Resume{
+		InfoHash:         "h",
+		BasePath:         "/a",
+		SeedRatioLimit:   &ratio,
+		SeedTimeLimitSec: &timeSec,
+		SeedIdleLimitSec: &idleSec,
+		SeedLimitAction:  &action,
+	}
+	require.NoError(t, s.Upsert(r))
+
+	all, err := s.All()
+	require.NoError(t, err)
+	require.Len(t, all, 1)
+	require.NotNil(t, all[0].SeedRatioLimit)
+	require.Zero(t, *all[0].SeedRatioLimit)
+	require.NotNil(t, all[0].SeedTimeLimitSec)
+	require.Zero(t, *all[0].SeedTimeLimitSec)
+	require.NotNil(t, all[0].SeedIdleLimitSec)
+	require.Equal(t, int64(120), *all[0].SeedIdleLimitSec)
+	require.NotNil(t, all[0].SeedLimitAction)
+	require.Equal(t, "stop", *all[0].SeedLimitAction)
+
+	r.SeedRatioLimit = nil
+	r.SeedTimeLimitSec = nil
+	r.SeedIdleLimitSec = nil
+	r.SeedLimitAction = nil
+	require.NoError(t, s.Upsert(r))
+
+	all, err = s.All()
+	require.NoError(t, err)
+	require.Len(t, all, 1)
+	require.Nil(t, all[0].SeedRatioLimit)
+	require.Nil(t, all[0].SeedTimeLimitSec)
+	require.Nil(t, all[0].SeedIdleLimitSec)
+	require.Nil(t, all[0].SeedLimitAction)
+}
+
+func TestMigrateSeedingLimitsFromVersion2(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "session.db")
+
+	db, err := sql.Open("sqlite", path)
+	require.NoError(t, err)
+	ctx := context.Background()
+	for _, name := range []string{"migrations/0001_init.sql", "migrations/0002_add_torrent_comment.sql"} {
+		data, readErr := migrationsFS.ReadFile(name)
+		require.NoError(t, readErr)
+		_, execErr := db.ExecContext(ctx, string(data))
+		require.NoError(t, execErr)
+	}
+	_, err = db.ExecContext(ctx, `INSERT INTO resume (
+		info_hash, base_path, bitfield, tags, custom, trackers, selected_files,
+		file_paths, download_speed_limit, upload_speed_limit, add_at, completed_at,
+		downloaded, uploaded, corrupted, state, piece_pick_strategy, queue_weight, comment
+	) VALUES ('h', '/a', NULL, 'null', 'null', 'null', NULL, 'null', 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, '')`)
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, `PRAGMA user_version = 2`)
+	require.NoError(t, err)
+	require.NoError(t, db.Close())
+
+	s, err := Open(dir)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = s.Close() })
+
+	var v int
+	require.NoError(t, s.db.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&v))
+	require.Equal(t, migrations[len(migrations)-1].version, v)
+
+	all, err := s.All()
+	require.NoError(t, err)
+	require.Len(t, all, 1)
+	require.Nil(t, all[0].SeedRatioLimit)
+	require.Nil(t, all[0].SeedTimeLimitSec)
+	require.Nil(t, all[0].SeedIdleLimitSec)
+	require.Nil(t, all[0].SeedLimitAction)
+
+	ratio, action := 1.5, "remove"
+	require.NoError(t, s.Upsert(&Resume{
+		InfoHash:        "h",
+		BasePath:        "/a",
+		SeedRatioLimit:  &ratio,
+		SeedLimitAction: &action,
+	}))
+	all, err = s.All()
+	require.NoError(t, err)
+	require.Len(t, all, 1)
+	require.NotNil(t, all[0].SeedRatioLimit)
+	require.InDelta(t, 1.5, *all[0].SeedRatioLimit, 1e-9)
+	require.NotNil(t, all[0].SeedLimitAction)
+	require.Equal(t, "remove", *all[0].SeedLimitAction)
 }

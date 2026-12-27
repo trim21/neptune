@@ -34,6 +34,8 @@ func (d *Download) resumeRecord() *store.Resume {
 		slices.Sort(selectedFiles)
 	}
 
+	seedLimits := d.GetSeedingLimits()
+
 	return &store.Resume{
 		BasePath:           d.s.basePath,
 		Downloaded:         d.downloaded.Load(),
@@ -55,6 +57,10 @@ func (d *Download) resumeRecord() *store.Resume {
 		TrackerKey:         d.tracker.Key,
 		PiecePickStrategy:  uint32(d.GetPiecePickStrategy()),
 		QueueWeight:        int64(d.QueueWeight()),
+		SeedRatioLimit:     seedLimits.SeedRatioLimit,
+		SeedTimeLimitSec:   seedLimits.SeedTimeLimitSec,
+		SeedIdleLimitSec:   seedLimits.SeedIdleLimitSec,
+		SeedLimitAction:    seedLimits.SeedLimitAction,
 	}
 }
 

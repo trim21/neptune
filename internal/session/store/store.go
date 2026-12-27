@@ -52,6 +52,12 @@ type Resume struct {
 	State              ResumeState
 	PiecePickStrategy  uint32
 	QueueWeight        int64
+	// Seeding limit overrides: nil follows the global config, a non-nil value
+	// (including 0) explicitly overrides it for this torrent.
+	SeedRatioLimit   *float64 `bencode:"-"`
+	SeedTimeLimitSec *int64   `bencode:"-"`
+	SeedIdleLimitSec *int64   `bencode:"-"`
+	SeedLimitAction  *string  `bencode:"-"`
 }
 
 type migration struct {
@@ -202,8 +208,9 @@ func (s *Store) Upsert(r *Resume) error {
 	_, err = s.db.ExecContext(ctx, `INSERT INTO resume (
 			info_hash, base_path, bitfield, tags, custom, comment, trackers, selected_files,
 			file_paths, download_speed_limit, upload_speed_limit, add_at, completed_at,
-			downloaded, uploaded, corrupted, tracker_key, state, piece_pick_strategy, queue_weight
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			downloaded, uploaded, corrupted, tracker_key, state, piece_pick_strategy, queue_weight,
+			seed_ratio_limit, seed_time_limit_sec, seed_idle_limit_sec, seed_limit_action
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(info_hash) DO UPDATE SET
 			base_path = excluded.base_path,
 			bitfield = excluded.bitfield,
@@ -223,7 +230,11 @@ func (s *Store) Upsert(r *Resume) error {
 			tracker_key = excluded.tracker_key,
 			state = excluded.state,
 			piece_pick_strategy = excluded.piece_pick_strategy,
-			queue_weight = excluded.queue_weight`,
+			queue_weight = excluded.queue_weight,
+			seed_ratio_limit = excluded.seed_ratio_limit,
+			seed_time_limit_sec = excluded.seed_time_limit_sec,
+			seed_idle_limit_sec = excluded.seed_idle_limit_sec,
+			seed_limit_action = excluded.seed_limit_action`,
 		r.InfoHash,
 		r.BasePath,
 		r.Bitfield,
@@ -244,6 +255,10 @@ func (s *Store) Upsert(r *Resume) error {
 		r.State,
 		r.PiecePickStrategy,
 		r.QueueWeight,
+		r.SeedRatioLimit,
+		r.SeedTimeLimitSec,
+		r.SeedIdleLimitSec,
+		r.SeedLimitAction,
 	)
 	return err
 }
@@ -265,7 +280,8 @@ func (s *Store) All() ([]Resume, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT
 		info_hash, base_path, bitfield, tags, custom, comment, trackers, selected_files,
 		file_paths, download_speed_limit, upload_speed_limit, add_at, completed_at,
-		downloaded, uploaded, corrupted, tracker_key, state, piece_pick_strategy, queue_weight
+		downloaded, uploaded, corrupted, tracker_key, state, piece_pick_strategy, queue_weight,
+		seed_ratio_limit, seed_time_limit_sec, seed_idle_limit_sec, seed_limit_action
 	FROM resume`)
 	if err != nil {
 		return nil, err
@@ -302,6 +318,10 @@ func (s *Store) All() ([]Resume, error) {
 			&r.State,
 			&r.PiecePickStrategy,
 			&r.QueueWeight,
+			&r.SeedRatioLimit,
+			&r.SeedTimeLimitSec,
+			&r.SeedIdleLimitSec,
+			&r.SeedLimitAction,
 		); err != nil {
 			return nil, err
 		}

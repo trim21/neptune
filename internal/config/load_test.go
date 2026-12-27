@@ -48,6 +48,10 @@ func TestLuaConfigKeys(t *testing.T) {
 		"application.p2p-port",
 		"application.piece-pick-strategy",
 		"application.recheck-on-complete",
+		"application.seed-idle-limit",
+		"application.seed-limit-action",
+		"application.seed-ratio-limit",
+		"application.seed-time-limit",
 		"application.slow-download-speed-threshold",
 		"application.torrent-connection-limit",
 	}
@@ -59,18 +63,20 @@ func TestLuaConfigKeys(t *testing.T) {
 // a field whose converter or getter does not match its type fails here.
 func TestLuaConfigRoundTrip(t *testing.T) {
 	samples := map[reflect.Type]string{
-		reflect.TypeFor[string](): `"sample"`,
-		reflect.TypeFor[bool]():   `true`,
-		reflect.TypeFor[int]():    `7`,
-		reflect.TypeFor[int64]():  `7`,
-		reflect.TypeFor[uint16](): `7`,
-		durationType:              `"1m30s"`,
+		reflect.TypeFor[string]():  `"sample"`,
+		reflect.TypeFor[bool]():    `true`,
+		reflect.TypeFor[int]():     `7`,
+		reflect.TypeFor[int64]():   `7`,
+		reflect.TypeFor[float64](): `1.5`,
+		reflect.TypeFor[uint16]():  `7`,
+		durationType:               `"1m30s"`,
 	}
 
 	// Fields that constrain their value need a value validation accepts.
 	explicit := map[string]string{
 		"application.crypto":              `"force"`,
 		"application.piece-pick-strategy": `"sequential"`,
+		"application.seed-limit-action":   `"remove"`,
 	}
 
 	var script strings.Builder

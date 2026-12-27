@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/rs/zerolog/log"
@@ -39,6 +40,7 @@ type MainDataTorrent struct {
 	Custom               map[string]string `json:"custom"`
 	TrackerErrors        map[string]string `json:"tracker_errors"`
 	InfoHash             string            `json:"hash"`
+	SeedLimitAction      string            `json:"seed_limit_action"`
 	Name                 string            `json:"name"`
 	Comment              string            `json:"comment"`
 	DirectoryBase        string            `json:"directory_base"`
@@ -55,6 +57,9 @@ type MainDataTorrent struct {
 	SelectedSize         int64             `json:"selected_size"`
 	DownloadRate         int64             `json:"download_rate"`
 	CompletedAt          int64             `json:"completed_at"`
+	SeedRatioLimit       float64           `json:"seed_ratio_limit"`
+	SeedTimeLimitSec     int64             `json:"seed_time_limit_sec"`
+	SeedIdleLimitSec     int64             `json:"seed_idle_limit_sec"`
 	ConnectedSeeding     int               `json:"connected_seeding"`
 	Corrupted            int64             `json:"corrupted"`
 	WastedStale          int64             `json:"wasted_stale"`
@@ -77,6 +82,7 @@ func (c *Client) GetTorrentList(keys []string) TorrentList {
 
 	for i, d := range c.downloads {
 		info := d.Info(keys)
+		seedLimits := c.effectiveSeedingLimits(d.GetSeedingLimits())
 
 		torrents[i] = MainDataTorrent{
 			InfoHash:             info.Hash,
@@ -92,6 +98,10 @@ func (c *Client) GetTorrentList(keys []string) TorrentList {
 			Comment:              info.Comment,
 			AddedAt:              info.AddedAt,
 			CompletedAt:          info.CompletedAt,
+			SeedRatioLimit:       seedLimits.RatioLimit,
+			SeedTimeLimitSec:     int64(seedLimits.SeedTimeLimit / time.Second),
+			SeedIdleLimitSec:     int64(seedLimits.SeedIdleLimit / time.Second),
+			SeedLimitAction:      seedLimits.Action,
 			DirectoryBase:        info.DownloadDir,
 			Private:              info.Private,
 			Corrupted:            info.Corrupted,

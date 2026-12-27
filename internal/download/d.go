@@ -240,6 +240,7 @@ type Download struct {
 	selectedFilesSet       *bm.Bitmap                    // Never nil.
 	corruptedPieces        map[uint32]int                // Never nil.
 	moveCancel             context.CancelFunc            // nil unless a move operation is in progress
+	seedingLimits          SeedingLimitsOverride
 	s                      downloadState
 	info                   meta.Info
 	backgroundWg           sync.WaitGroup
@@ -264,6 +265,7 @@ type Download struct {
 	completedOnce      atomic.Bool
 	uploadBacklog      atomic.Bool // upload requests restored after a full pool queue, waiting for a retry sweep
 	moveCancelMu       sync.RWMutex
+	seedingLimitsMu    sync.RWMutex
 	transitionMu       sync.Mutex
 	corruptedPiecesMu  sync.Mutex
 	normalChunkLen     uint32

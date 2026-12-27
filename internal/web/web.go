@@ -130,6 +130,7 @@ func New(c *client.Client, token string, enableDebug bool) http.Handler {
 	setFilePriority(h, c)
 	setDownloadLimit(h, c)
 	setUploadLimit(h, c)
+	setSeedingLimits(h, c)
 	setGlobalDownloadLimit(h, c)
 	setGlobalUploadLimit(h, c)
 	getTransferConfig(h, c)

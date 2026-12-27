@@ -152,6 +152,8 @@ func luaToFieldValue(v lua.LValue, t reflect.Type) (reflect.Value, error) {
 		return intValue(v)
 	case reflect.Int64:
 		return int64Value(v)
+	case reflect.Float64:
+		return float64Value(v)
 	case reflect.Uint16:
 		return uint16Value(v)
 	default:
@@ -183,6 +185,21 @@ func boolValue(v lua.LValue) (reflect.Value, error) {
 		}
 	default:
 		return reflect.Value{}, unexpectedType("boolean or string", v)
+	}
+}
+
+func float64Value(v lua.LValue) (reflect.Value, error) {
+	switch value := v.(type) {
+	case lua.LNumber:
+		return reflect.ValueOf(float64(value)), nil
+	case lua.LString:
+		f, err := strconv.ParseFloat(string(value), 64)
+		if err != nil {
+			return reflect.Value{}, errgo.Wrap(err, "invalid float")
+		}
+		return reflect.ValueOf(f), nil
+	default:
+		return reflect.Value{}, unexpectedType("number or string", v)
 	}
 }
 
@@ -339,6 +356,8 @@ func fieldValueToLua(v reflect.Value) lua.LValue {
 		return lua.LBool(v.Bool())
 	case reflect.Int, reflect.Int64:
 		return lua.LNumber(v.Int())
+	case reflect.Float64:
+		return lua.LNumber(v.Float())
 	case reflect.Uint16:
 		return lua.LNumber(v.Uint())
 	default:

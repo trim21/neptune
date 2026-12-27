@@ -28,6 +28,9 @@ func (c *Client) Start() error {
 	// Start the download queue manager.
 	go c.startQueueManager()
 
+	// Periodically enforce global and per-torrent seeding limits.
+	go c.runSeedingLimitChecker()
+
 	// Start the session-level peer turnover scheduler (global connection
 	// pool exhaustion → evict from the busiest torrent).
 	go c.startGlobalTurnover()

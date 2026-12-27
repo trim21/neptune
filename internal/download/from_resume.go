@@ -102,6 +102,12 @@ func LoadFromResume(sess *session.Session, r store.Resume, trackerStagger time.D
 			downloadSpeedLimit: r.DownloadSpeedLimit,
 			uploadSpeedLimit:   r.UploadSpeedLimit,
 			queueWeight:        r.QueueWeight,
+			seedingLimits: SeedingLimitsOverride{
+				SeedRatioLimit:   r.SeedRatioLimit,
+				SeedTimeLimitSec: r.SeedTimeLimitSec,
+				SeedIdleLimitSec: r.SeedIdleLimitSec,
+				SeedLimitAction:  r.SeedLimitAction,
+			},
 		},
 	})
 }

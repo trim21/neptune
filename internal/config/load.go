@@ -25,6 +25,7 @@ func DefaultConfig() Config {
 			TorrentConnectionLimit: 50,
 			ConnectionSpeed:        30,
 			MaxRequestBodySize:     50 << 20,
+			SeedLimitAction:        SeedLimitActionStop,
 		},
 	}
 }
@@ -106,5 +107,9 @@ func applyDefaults(app *Application) {
 	if app.GlobalUploadSlots == 0 {
 		slots := max(app.GlobalConnectionLimit*4, 64)
 		app.GlobalUploadSlots = slots
+	}
+
+	if app.SeedLimitAction == "" {
+		app.SeedLimitAction = SeedLimitActionStop
 	}
 }

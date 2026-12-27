@@ -46,6 +46,7 @@ type InitState struct {
 }
 
 type resumeInitState struct {
+	seedingLimits      SeedingLimitsOverride
 	addAt              time.Time
 	completedAt        time.Time
 	trackerKey         string
@@ -219,7 +220,10 @@ func newDownload(
 	announceList := m.UpvertedAnnounceList()
 	if restored := init.resume; restored != nil {
 		d.AddAt = restored.addAt
-		d.completedAt.Store(restored.completedAt.UnixNano())
+		if !restored.completedAt.IsZero() {
+			d.completedAt.Store(restored.completedAt.UnixNano())
+		}
+		d.seedingLimits = restored.seedingLimits.clone()
 		d.queueWeight.Store(restored.queueWeight)
 		d.downloaded.Store(restored.downloaded)
 		d.uploaded.Store(restored.uploaded)
