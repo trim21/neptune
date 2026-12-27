@@ -72,7 +72,7 @@ func newPickerLifecycleFixture(t *testing.T, info meta.Info, state State) *Downl
 		missingBm:        missingBm,
 		selectedFilesSet: selectedFilesSet,
 		stateCond:        gsync.NewCond(&gsync.EmptyLock{}),
-		tracker:          tracker.New(ctx, tracker.Config{Log: zerolog.Nop()}),
+		tracker:          newTrackerSource(tracker.New(ctx, tracker.Config{Log: zerolog.Nop()})),
 		connectSignal:    make(chan struct{}, 1),
 	}
 	d.peerList = newPeerList(d)
