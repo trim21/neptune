@@ -183,7 +183,7 @@ type downloadingPiece struct {
 }
 
 // piecePriority computes a score for a piece.
-// Higher score = more urgent. Mirrors libtorrent: (availability + 1) * priority_factor.
+// Higher score = more urgent, so rarer pieces (lower availability) get a higher score.
 const priorityFactor = 3
 
 // maxBlockRetries caps how many extra peers may concurrently request a block
@@ -328,7 +328,7 @@ func NewPiecePicker(
 	// initialize pieces array
 	for i := range numPieces {
 		pp.pieces[i] = i
-		pp.piecePriorities[i] = 1 * priorityFactor // initial priority = (0+1)*3
+		pp.updatePiecePriority(i)
 	}
 
 	// Initialize block states from missingBm: missing pieces start free, while
@@ -396,6 +396,8 @@ func (pp *PiecePicker) IncRefcount(pieceIndex uint32) {
 
 func (pp *PiecePicker) incRefcountUnsafe(pieceIndex uint32) {
 	pp.availability[pieceIndex]++
+	pp.updatePiecePriority(pieceIndex)
+	pp.dirty = true
 	if pp.findDownloadingPiece(pieceIndex) != nil {
 		pp.partialsDirty = true
 	}
@@ -411,6 +413,8 @@ func (pp *PiecePicker) IncRefcounts(b pieceSet) {
 
 	b.Range(func(pieceIndex uint32) {
 		pp.availability[pieceIndex]++
+		pp.updatePiecePriority(pieceIndex)
+		pp.dirty = true
 	})
 	if len(pp.downloadingPieces) > 0 {
 		pp.partialsDirty = true
@@ -432,6 +436,8 @@ func (pp *PiecePicker) DecRefcount(pieceIndex uint32) {
 func (pp *PiecePicker) decRefcountUnsafe(pieceIndex uint32) {
 	if pp.availability[pieceIndex] > 0 {
 		pp.availability[pieceIndex]--
+		pp.updatePiecePriority(pieceIndex)
+		pp.dirty = true
 	}
 	if pp.findDownloadingPiece(pieceIndex) != nil {
 		pp.partialsDirty = true
@@ -449,6 +455,8 @@ func (pp *PiecePicker) DecRefcounts(b pieceSet) {
 	b.Range(func(pieceIndex uint32) {
 		if pp.availability[pieceIndex] > 0 {
 			pp.availability[pieceIndex]--
+			pp.updatePiecePriority(pieceIndex)
+			pp.dirty = true
 		}
 	})
 	if len(pp.downloadingPieces) > 0 {
@@ -748,11 +756,7 @@ func (pp *PiecePicker) updatePiecePriority(pieceIndex uint32) {
 	if pp == nil {
 		return
 	}
-	avail := pp.availability[pieceIndex]
-	if avail == 0 {
-		avail = 1 // ensure positive priority
-	}
-	pp.piecePriorities[pieceIndex] = uint32(avail+1) * priorityFactor
+	pp.piecePriorities[pieceIndex] = uint32(^pp.availability[pieceIndex]) * priorityFactor
 }
 
 // PickResult holds the result of PickPieces.

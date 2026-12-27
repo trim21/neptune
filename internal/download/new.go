@@ -74,13 +74,20 @@ func newSelectedFilesSet(numFiles int, selectedFiles []int) (*bm.Bitmap, error) 
 }
 
 func (d *Download) newPiecePicker() *PiecePicker {
-	return NewPiecePicker(
+	picker := NewPiecePicker(
 		d.info,
 		d.missingBm,
 		nil,
 		&d.piecePickStrategy,
 		NewRequestGate(&d.state, uint32(Downloading)),
 	)
+	if d.peerList != nil {
+		d.peerList.Range(func(_ uint64, p Peer) bool {
+			picker.IncRefcounts(p.PeerBitmap())
+			return true
+		})
+	}
+	return picker
 }
 
 func (d *Download) initializePiecePicker() {
