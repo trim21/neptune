@@ -9,6 +9,7 @@ import (
 	"context"
 	"crypto/sha1"
 	"errors"
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
@@ -166,6 +167,25 @@ func TestAcceptErrorDoesNotChangeConnSem(t *testing.T) {
 
 	c.session.Cancel()
 	close(l.stop)
+}
+
+func TestShutdownClosesListener(t *testing.T) {
+	resetMetrics()
+	port := randomPort(t)
+	cfg := config.Config{App: config.Application{
+		P2PPort:                port,
+		MaxHTTPParallel:        4,
+		GlobalConnectionLimit:  100,
+		TorrentConnectionLimit: 20,
+	}}
+	c := New(cfg, t.TempDir(), false)
+	require.NoError(t, c.Start())
+
+	c.Shutdown()
+
+	l, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", fmt.Sprintf(":%d", port))
+	require.NoError(t, err)
+	require.NoError(t, l.Close())
 }
 
 // TestStartWithoutLegacyFiles ensures a session without .resume files starts

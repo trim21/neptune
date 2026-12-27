@@ -53,6 +53,7 @@ type Client struct {
 	session           *session.Session
 	downloadMap       map[metainfo.Hash]*Download
 	connChan          chan incomingConn
+	listener          net.Listener
 	fh                map[string]*os.File
 	queueRebalanceCh  chan empty.Empty
 	downloads         []*Download
