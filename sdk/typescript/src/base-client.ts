@@ -21,6 +21,7 @@ import type {
   SetFilePriorityParams,
   SetQueueWeightParams,
   SetRecheckOnCompleteParams,
+  SetSeedingLimitsParams,
   SetSlowDownloadSpeedThresholdParams,
   SetTorrentConnectionLimitParams,
   SpeedLimitParams,
@@ -75,6 +76,7 @@ export interface NeptuneMethodMap {
   'torrent.set_download_limit': { params: SpeedLimitParams; result: void; };
   'torrent.set_upload_limit': { params: SpeedLimitParams; result: void; };
   'torrent.set_queue_weight': { params: SetQueueWeightParams; result: void; };
+  'torrent.set_seeding_limits': { params: SetSeedingLimitsParams; result: void; };
   'torrent.custom.set': { params: SetCustomParams; result: void; };
   'torrent.custom.update': { params: UpdateCustomParams; result: void; };
   'torrent.custom.del': { params: DelCustomParams; result: void; };

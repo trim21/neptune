@@ -84,6 +84,10 @@ neptune --config config.lua
 | `application.global-upload-slots` | number | 全局上传 slot 上限 | `0` (auto: `global-connections-limit*4`，至少 `64`) |
 | `application.global-download-speed-limit` | number | 全局下载限速 (bytes/sec)，`0` 不限制 | `0` |
 | `application.global-upload-speed-limit` | number | 全局上传限速 (bytes/sec)，`0` 不限制 | `0` |
+| `application.seed-ratio-limit` | number | 做种分享率上限（达到后执行 `seed-limit-action`），`0` 不限制 | `0` |
+| `application.seed-time-limit` | string | 做种时长上限（Go duration 格式，达到后执行 `seed-limit-action`），`"0s"` 不限制 | `"0s"` |
+| `application.seed-idle-limit` | string | 做种闲置上限（持续无上传字节增长的时间，达到后执行 `seed-limit-action`），`"0s"` 不限制 | `"0s"` |
+| `application.seed-limit-action` | string | 做种限制达标后的动作：`stop`（暂停任务保留）/ `remove`（移除任务保留数据） | `stop` |
 | `application.slow-download-speed-threshold` | number | 慢速下载判定阈值 (bytes/sec)，低于该值的下载会被让位 | `0` |
 | `application.max-rpc-request-body-size` | number | JSON-RPC 请求体大小上限 (bytes) | `52428800` |
 | `application.fallocate` | boolean | 是否预分配磁盘空间 | `false` |
@@ -105,9 +109,11 @@ Key 使用 kebab-case，与 TOML 完全一致 —— Lua 能设置的键就是 T
 | string | `"/mnt/big/downloads"` | `42`、`true`、`nil` |
 | boolean | `true`、`false`、`"true"`、`"false"` | `0`、`1`、`"0"`、`"yes"`、`nil` |
 | 整数 | `500`、`"500"` | `500.5`、`"1e3"`、`" 500"`、`true` |
+| 浮点数 | `1.5`、`"1.5"` | `true`、`"abc"`、`nil` |
 | duration | `"30s"`、`"1m30s"` | `30`、`true` |
 
 - **整数键**：Lua 只有一种 number 类型（float64），所以值必须是精确整数 —— `500.0` 可以，`500.5` 报错。需要取整请显式写 `math.floor(x)` / `math.ceil(x)`。`uint16` 的键超出 `0..65535` 报错（number 和字符串走同一条范围检查）。
+- **浮点数键**（`application.seed-ratio-limit`）：接受 Lua number 或可解析的数值字符串（如 `1.5`、`"1.5"`），布尔或非法字符串报错。
 - **string 键**：只接受 Lua string。`42` 不会变成 `"42"`，`nil` 也不会把字段清空。
 - **duration 键**：只接受字符串，用 Go duration 格式（`"30s"`、`"1m30s"`）。纯数字字符串 `"30"` 会报缺单位的错。
 - 可选字符串键（`application.crypto`、`application.piece-pick-strategy`）留空字符串表示使用默认值。

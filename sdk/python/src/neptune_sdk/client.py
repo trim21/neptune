@@ -35,6 +35,7 @@ from .models import (
     SetGlobalSpeedLimitRequest,
     SetQueueWeightRequest,
     SetRecheckOnCompleteRequest,
+    SetSeedingLimitsRequest,
     SetSlowDownloadSpeedThresholdRequest,
     SetSpeedLimitRequest,
     SetTorrentConnectionLimitRequest,
@@ -311,6 +312,33 @@ class NeptuneClient:
         self._call(
             "torrent.set_upload_limit",
             SetSpeedLimitRequest(info_hash=info_hash, limit=limit),
+        )
+
+    def torrent_set_seeding_limits(
+        self,
+        info_hash: str,
+        *,
+        seed_ratio_limit: float | None = None,
+        seed_time_limit_sec: int | None = None,
+        seed_idle_limit_sec: int | None = None,
+        seed_limit_action: str | None = None,
+        clear: bool = False,
+    ) -> None:
+        """Set per-torrent seeding limit overrides (0 disables that limit).
+
+        Omitted fields keep their current overrides. Set clear=True to reset all
+        overrides to global config first, then apply any non-None fields.
+        """
+        self._call(
+            "torrent.set_seeding_limits",
+            SetSeedingLimitsRequest(
+                info_hash=info_hash,
+                seed_ratio_limit=seed_ratio_limit,
+                seed_time_limit_sec=seed_time_limit_sec,
+                seed_idle_limit_sec=seed_idle_limit_sec,
+                seed_limit_action=seed_limit_action,
+                clear=clear,
+            ),
         )
 
     def torrent_set_queue_weight(self, info_hash: str, weight: int) -> None:

@@ -39,6 +39,10 @@ export interface Torrent {
   total_downloading: number;
   connected_seeding: number;
   connected_downloading: number;
+  seed_ratio_limit?: number;
+  seed_time_limit_sec?: number;
+  seed_idle_limit_sec?: number;
+  seed_limit_action?: string;
 }
 
 /** Global transfer rates and totals. */
@@ -163,6 +167,19 @@ export interface SpeedLimitParams extends InfoHashParams {
 export interface SetQueueWeightParams extends InfoHashParams {
   /** Queue priority weight. Higher weight = higher priority. */
   weight: number;
+}
+
+export interface SetSeedingLimitsParams extends InfoHashParams {
+  /** Per-torrent ratio override (0 disables ratio limit). Omit to keep current override. */
+  seed_ratio_limit?: number;
+  /** Per-torrent seed time override in seconds (0 disables). Omit to keep current override. */
+  seed_time_limit_sec?: number;
+  /** Per-torrent idle (no uploaded bytes) time override in seconds (0 disables). Omit to keep current override. */
+  seed_idle_limit_sec?: number;
+  /** Per-torrent action override: 'stop' pauses seeding, 'remove' removes the task keeping data files. */
+  seed_limit_action?: 'stop' | 'remove';
+  /** When true, clear all overrides back to global config before applying non-omitted fields. */
+  clear?: boolean;
 }
 
 export interface GlobalSpeedLimitParams {

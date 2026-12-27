@@ -48,6 +48,10 @@ class MainDataTorrent:
     total_downloading: int
     connected_seeding: int
     connected_downloading: int
+    seed_ratio_limit: float = 0.0
+    seed_time_limit_sec: int = 0
+    seed_idle_limit_sec: int = 0
+    seed_limit_action: str = "stop"
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -181,6 +185,18 @@ class SetQueueWeightRequest:
 
     info_hash: str
     weight: int = 0
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SetSeedingLimitsRequest:
+    """Parameters for torrent.set_seeding_limits."""
+
+    info_hash: str
+    seed_ratio_limit: float | None = None
+    seed_time_limit_sec: int | None = None
+    seed_idle_limit_sec: int | None = None
+    seed_limit_action: str | None = None
+    clear: bool = False
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
