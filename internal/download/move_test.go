@@ -7,15 +7,21 @@ package download
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"os"
 	"path/filepath"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
 	"neptune/internal/meta"
 	"neptune/internal/piece_store"
+	"neptune/internal/pkg/bm"
+	"neptune/internal/session/store"
 )
 
 var errMoveTest = errors.New("move failed")
@@ -102,6 +108,101 @@ func TestAsyncMoveNonBlocking(t *testing.T) {
 
 	require.Equal(t, originalState, d.GetState())
 	require.Equal(t, target, d.BasePath())
+}
+
+func TestAsyncMoveCancelSurvivesPreviousMoveCleanup(t *testing.T) {
+	sessionDir := t.TempDir()
+	sessionStore, err := store.Open(sessionDir)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = sessionStore.Close() })
+
+	lockDB, err := sql.Open("sqlite", filepath.Join(sessionDir, "session.db"))
+	require.NoError(t, err)
+	lockDB.SetMaxOpenConns(1)
+	t.Cleanup(func() { _ = lockDB.Close() })
+	lockConn, err := lockDB.Conn(context.Background())
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = lockConn.Close() })
+	_, err = lockConn.ExecContext(context.Background(), "BEGIN IMMEDIATE")
+	require.NoError(t, err)
+	lockHeld := true
+	releaseLock := func() {
+		if !lockHeld {
+			return
+		}
+		_, err := lockConn.ExecContext(context.Background(), "ROLLBACK")
+		require.NoError(t, err)
+		lockHeld = false
+	}
+	t.Cleanup(releaseLock)
+
+	firstMoveReturning := make(chan struct{})
+	secondMoveStarted := make(chan struct{})
+	secondMoveCanceled := make(chan struct{})
+	allowSecondMoveExit := make(chan struct{})
+	var allowSecondMoveExitOnce sync.Once
+	unblockSecondMove := func() {
+		allowSecondMoveExitOnce.Do(func() { close(allowSecondMoveExit) })
+	}
+	t.Cleanup(unblockSecondMove)
+
+	var moveCalls atomic.Int32
+	d := newTestDownload(t, 1, 1, func(info meta.Info) piece_store.PieceStore {
+		return &moveTestStore{
+			Store: piece_store.NewMemStore(info),
+			move: func(ctx context.Context, _ string, _ piece_store.MoveProgressFunc) error {
+				switch moveCalls.Add(1) {
+				case 1:
+					close(firstMoveReturning)
+					return nil
+				case 2:
+					close(secondMoveStarted)
+					select {
+					case <-ctx.Done():
+						close(secondMoveCanceled)
+						return ctx.Err()
+					case <-allowSecondMoveExit:
+						return errMoveTest
+					}
+				default:
+					return errMoveTest
+				}
+			},
+		}
+	})
+	d.selectedFilesSet = bm.New(uint32(len(d.info.Files)))
+	d.selectedFilesSet.Fill()
+	d.session.Store = sessionStore
+
+	originalState := d.GetState()
+	firstDone := make(chan error, 1)
+	go func() {
+		firstDone <- d.RequestMove(t.TempDir())
+	}()
+
+	<-firstMoveReturning
+	require.Eventually(t, func() bool {
+		return d.GetState() == originalState
+	}, time.Second, time.Millisecond)
+
+	require.NoError(t, d.AsyncMove(t.TempDir()))
+	<-secondMoveStarted
+
+	releaseLock()
+	require.NoError(t, <-firstDone)
+	require.Equal(t, Moving, d.GetState())
+
+	d.CancelMove()
+	select {
+	case <-secondMoveCanceled:
+	case <-time.After(2 * time.Second):
+		unblockSecondMove()
+		d.BackgroundWgWait()
+		t.Fatal("second move was not canceled")
+	}
+
+	d.BackgroundWgWait()
+	require.Equal(t, originalState, d.GetState())
 }
 
 func TestAsyncMoveFailureRestoresState(t *testing.T) {

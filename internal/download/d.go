@@ -233,6 +233,7 @@ type Download struct {
 	moveCancel             context.CancelFunc // nil unless a move operation is in progress
 	s                      downloadState
 	info                   meta.Info
+	moveSeq                uint64 // incremented on each move start; guarded by moveCancelMu
 	backgroundWg           sync.WaitGroup
 	unchokeSlotIdx         int
 	wastedDupe             atomic.Int64
