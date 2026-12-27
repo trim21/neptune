@@ -8,10 +8,12 @@ package client
 import (
 	"context"
 	"crypto/sha1"
+	"errors"
 	"net"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/require"
@@ -108,6 +110,62 @@ func TestStartMigratesAndLoadsLegacyResume(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, all, 1)
 	require.Equal(t, hash.Hex(), all[0].InfoHash)
+}
+
+type acceptErrorListener struct {
+	nextAccept chan struct{}
+	stop       chan struct{}
+	calls      int
+}
+
+func (l *acceptErrorListener) Accept() (net.Conn, error) {
+	l.calls++
+	if l.calls == 1 {
+		return nil, errors.New("accept failed")
+	}
+	if l.calls == 2 {
+		close(l.nextAccept)
+	}
+	<-l.stop
+	return nil, errors.New("listener closed")
+}
+
+func (l *acceptErrorListener) Close() error {
+	return nil
+}
+
+func (l *acceptErrorListener) Addr() net.Addr {
+	return &net.TCPAddr{}
+}
+
+func TestAcceptErrorDoesNotChangeConnSem(t *testing.T) {
+	resetMetrics()
+	cfg := config.Config{App: config.Application{
+		P2PPort:                randomPort(t),
+		MaxHTTPParallel:        4,
+		GlobalConnectionLimit:  1,
+		TorrentConnectionLimit: 20,
+	}}
+	c := New(cfg, t.TempDir(), false)
+	t.Cleanup(c.Shutdown)
+
+	l := &acceptErrorListener{
+		nextAccept: make(chan struct{}),
+		stop:       make(chan struct{}),
+	}
+	go c.acceptLoop(l)
+
+	select {
+	case <-l.nextAccept:
+	case <-time.After(time.Second):
+		t.Fatal("accept loop did not retry after accept error")
+	}
+
+	require.True(t, c.session.ConnSem.TryAcquire(1))
+	c.session.ConnSem.Release(1)
+
+	c.session.Cancel()
+	close(l.stop)
 }
 
 // TestStartWithoutLegacyFiles ensures a session without .resume files starts
