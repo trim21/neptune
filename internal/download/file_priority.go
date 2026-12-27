@@ -68,9 +68,6 @@ func (d *Download) resetReSelectedPieces(fileIDs []int) {
 	}
 
 	for pi := range d.info.NumPieces {
-		if !d.completedBm.Contains(pi) {
-			continue
-		}
 		if d.wantedBm.Contains(pi) {
 			continue
 		}
@@ -86,7 +83,9 @@ func (d *Download) resetReSelectedPieces(fileIDs []int) {
 			continue
 		}
 
-		d.completedBm.Unset(pi)
+		if d.completedBm.Contains(pi) {
+			d.completedBm.Unset(pi)
+		}
 		d.picker.Load().ResetPiece(pi)
 	}
 }
