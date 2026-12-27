@@ -86,6 +86,68 @@ func pexEventMessage(t *testing.T) []byte {
 	return msg
 }
 
+func TestPrivateTorrentIgnoresIncomingPex(t *testing.T) {
+	pexMsg := pexEventMessage(t)
+	haveMsg := make([]byte, 9)
+	binary.BigEndian.PutUint32(haveMsg[:4], 5)
+	haveMsg[4] = byte(proto.Have)
+	binary.BigEndian.PutUint32(haveMsg[5:], 1)
+
+	for _, tt := range []struct {
+		name    string
+		private bool
+		wantPex bool
+	}{
+		{name: "private torrent ignores pex", private: true, wantPex: false},
+		{name: "public torrent accepts pex", private: false, wantPex: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			d := newTestDownload(t, 4, 1, piece_store.NewMemStore)
+			d.private = tt.private
+			d.info.Private = tt.private
+			d.peersCh = make(chan []tracker.DiscoveredPeer, 1)
+			require.True(t, d.session.ConnSem.TryAcquire(1))
+			d.session.ConnCount.Add(1)
+
+			local, remote := net.Pipe()
+			defer remote.Close()
+
+			p, cancel := newEventLoopTestPeer(t, d, local)
+			t.Cleanup(cancel)
+			t.Cleanup(p.Close)
+			go p.start(true)
+
+			require.NoError(t, remote.SetDeadline(time.Now().Add(2*time.Second)))
+			_, err := proto.ReadHandshake(remote)
+			require.NoError(t, err)
+			_, err = remote.Write(pexMsg)
+			require.NoError(t, err)
+			_, err = remote.Write(haveMsg)
+			require.NoError(t, err)
+
+			require.Eventually(t, func() bool {
+				return p.PeerBitmap().Contains(1)
+			}, 2*time.Second, 5*time.Millisecond, "peer loop must process Have after PEX")
+
+			if tt.wantPex {
+				select {
+				case peers := <-d.peersCh:
+					require.Len(t, peers, 1)
+					require.Equal(t, tracker.PeerSourcePEX, peers[0].Source)
+				case <-time.After(time.Second):
+					t.Fatal("expected PEX peer candidate on public torrent")
+				}
+			} else {
+				select {
+				case peers := <-d.peersCh:
+					t.Fatalf("private torrent must ignore PEX, got %+v", peers)
+				case <-time.After(100 * time.Millisecond):
+				}
+			}
+		})
+	}
+}
+
 // TestPeerEventLoopSendUnblocksOnContextCancel is a regression test: the
 // Interested and PEX branches must not block forever sending to a full channel
 // whose consumer has already exited on context cancellation.
