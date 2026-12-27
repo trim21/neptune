@@ -6,6 +6,8 @@ package piece_picker
 import (
 	"testing"
 
+	"github.com/stretchr/testify/require"
+
 	"neptune/internal/pkg/bm"
 )
 
@@ -54,4 +56,77 @@ func TestResetPieceIntoCandidates(t *testing.T) {
 	if !found {
 		t.Fatal("piece 0 should be pickable after resetPiece")
 	}
+}
+
+// newRarestFirstTestPicker returns a picker with pieces 0 and 1 missing and
+// piece 2 completed, so picking skips startup mode and exercises priority order.
+func newRarestFirstTestPicker(t *testing.T) *PiecePicker {
+	t.Helper()
+
+	pp := newTestPicker(3, 1)
+	respondPieceForTest(t, pp, 2, 1)
+	pp.missingBm.Unset(2)
+	pp.WeHave(2)
+	return pp
+}
+
+func setForTests(piece uint32) *bm.LockFreeBitmap {
+	b := bm.NewLockFreeBitmap(3)
+	b.Set(piece)
+	return b
+}
+
+func TestRarestFirstPicksRarestPiece(t *testing.T) {
+	pp := newRarestFirstTestPicker(t)
+
+	// Piece 0 is common (availability 3), piece 1 is rarer (availability 1).
+	pp.IncRefcount(0)
+	pp.IncRefcounts(setForTests(0))
+	pp.IncRefcounts(setForTests(0))
+	pp.IncRefcount(1)
+
+	peer := newPickerTestPeer(t, pp, 10)
+	claims := peer.pick(pickRequestForTest(pp, 10, 1))
+	require.Len(t, claims, 1)
+	require.Equal(t, uint32(1), claims[0].Block.PieceIndex)
+}
+
+func TestRarestFirstRebuildsAfterAvailabilityChange(t *testing.T) {
+	pp := newRarestFirstTestPicker(t)
+
+	pp.IncRefcount(0)
+	pp.IncRefcounts(setForTests(0))
+	pp.IncRefcounts(setForTests(0))
+	pp.IncRefcount(1)
+
+	peer := newPickerTestPeer(t, pp, 10)
+	claims := peer.pick(pickRequestForTest(pp, 10, 1))
+	require.Len(t, claims, 1)
+	require.Equal(t, uint32(1), claims[0].Block.PieceIndex)
+	require.True(t, peer.release(claims[0]))
+
+	// Piece 0 becomes rarer (availability 1) than piece 1 (availability 3).
+	pp.DecRefcounts(setForTests(0))
+	pp.DecRefcount(0)
+	pp.IncRefcount(1)
+	pp.IncRefcounts(setForTests(1))
+
+	claims = peer.pick(pickRequestForTest(pp, 10, 1))
+	require.Len(t, claims, 1)
+	require.Equal(t, uint32(0), claims[0].Block.PieceIndex)
+}
+
+func TestSequentialIgnoresAvailability(t *testing.T) {
+	pp := newRarestFirstTestPicker(t)
+	pp.SetStrategy(StrategySequential)
+
+	pp.IncRefcount(0)
+	pp.IncRefcounts(setForTests(0))
+	pp.IncRefcounts(setForTests(0))
+	pp.IncRefcount(1)
+
+	peer := newPickerTestPeer(t, pp, 10)
+	claims := peer.pick(pickRequestForTest(pp, 10, 1))
+	require.Len(t, claims, 1)
+	require.Equal(t, uint32(0), claims[0].Block.PieceIndex)
 }
