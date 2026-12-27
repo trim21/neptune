@@ -139,8 +139,8 @@ func getTorrent(h *jsonrpc.Handler, c *client.Client) {
 }
 
 type MoveTorrentRequest struct {
-	InfoHash       string `description:"torrent file hash" json:"info_hash" required:"true"`
-	TargetBasePath string `json:"target_base_path"         required:"true"`
+	InfoHash       string `description:"torrent file hash" json:"info_hash"        required:"true" validate:"required"`
+	TargetBasePath string `description:"target base path"  json:"target_base_path" required:"true" validate:"required"`
 }
 
 type MoveTorrentResponse struct {
@@ -149,13 +149,16 @@ type MoveTorrentResponse struct {
 func MoveTorrent(h *jsonrpc.Handler, c *client.Client) {
 	u := usecase.NewInteractor(
 		func(ctx context.Context, req *MoveTorrentRequest, res *MoveTorrentResponse) error {
-			ih, err := hex.DecodeString(req.InfoHash)
-			if err != nil || len(ih) != 20 {
-				return CodeError(1, errgo.Wrap(err, "invalid info_hash"))
+			if len(req.InfoHash) != sha1.Size*2 {
+				return errInvalidInfoHash
 			}
 
-			err = c.ScheduleMove(metainfo.Hash(ih), req.TargetBasePath)
+			raw, err := hex.DecodeString(req.InfoHash)
 			if err != nil {
+				return errInvalidInfoHash
+			}
+
+			if err := c.ScheduleMove(metainfo.Hash(raw), req.TargetBasePath); err != nil {
 				return CodeError(2, errgo.Wrap(err, "failed to schedule move"))
 			}
 
