@@ -19,6 +19,7 @@ import (
 func DefaultConfig() Config {
 	return Config{
 		App: Application{
+			DHT:                    true,
 			P2PPort:                50047,
 			MaxHTTPParallel:        100,
 			GlobalConnectionLimit:  200,

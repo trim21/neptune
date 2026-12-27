@@ -20,7 +20,10 @@ type peerSource interface {
 	onStateChange(to State)
 }
 
-var _ peerSource = (*trackerSource)(nil)
+var (
+	_ peerSource = (*trackerSource)(nil)
+	_ peerSource = (*dhtSource)(nil)
+)
 
 // trackerSource adapts the per-download Trackers announce scheduler to peerSource
 // by embedding it: Trackers keeps HTTP/UDP scheme dispatch, tiering, interval and

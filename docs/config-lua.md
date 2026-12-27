@@ -88,6 +88,7 @@ neptune --config config.lua
 | `application.max-rpc-request-body-size` | number | JSON-RPC 请求体大小上限 (bytes) | `52428800` |
 | `application.fallocate` | boolean | 是否预分配磁盘空间 | `false` |
 | `application.recheck-on-complete` | boolean | 下载完成后自动重新校验 | `false` |
+| `application.dht` | boolean | 启用 BitTorrent DHT（BEP 5）节点与 peer 发现 | `true` |
 | `application.piece-pick-strategy` | string | piece 选择策略：`rarest-first` / `sequential` | `rarest-first` |
 | `application.crypto` | string | MSE 加密策略：`prefer` / `force` / `prefer-no-encryption` / `none` | `prefer` |
 | `application.hook.on-download-started` | string | 下载开始时的 hook 命令 | `""` |

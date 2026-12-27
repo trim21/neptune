@@ -260,6 +260,7 @@ func newDownload(
 		Debug:         sess.Debug,
 		PeersCh:       d.peersCh,
 	}))
+	d.dht = newDHTSource(d)
 
 	d.stateCond = gsync.NewCond(&gsync.EmptyLock{})
 	d.setAnnounceList(announceList)

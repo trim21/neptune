@@ -126,14 +126,29 @@ func New(cfg config.Config, sessionPath string, debug bool) *Session {
 		msePreferredCrypto = mse.CryptoMethodPlaintext
 	}
 
-	conn, err := (&net.ListenConfig{}).ListenPacket(ctx, "udp", fmt.Sprintf(":%d", cfg.App.P2PPort))
-	if err != nil {
-		log.Fatal().Err(err).Msg("failed to listen on dht")
+	// The DHT exclusively owns this UDP socket once started and closes it on
+	// Close. Bind on the configured P2P port so Port messages and NAT mappings
+	// advertise the exact socket DHT actually listens on.
+	var dhtNode *dht.DHT
+	if cfg.App.DHT {
+		conn, bindErr := (&net.ListenConfig{}).ListenPacket(ctx, "udp", fmt.Sprintf(":%d", cfg.App.P2PPort))
+		if bindErr != nil {
+			log.Error().Err(bindErr).Msg("failed to bind dht udp socket; continuing without dht")
+		} else {
+			dhtNode = dht.Start(conn, cfg.App.P2PPort)
+			if !dhtNode.Running() {
+				dhtNode.Close()
+				dhtNode = nil
+			}
+		}
 	}
-	_ = conn // reserved for DHT, currently disabled
 
 	st, err := store.Open(sessionPath)
 	if err != nil {
+		if dhtNode != nil {
+			dhtNode.Close()
+		}
+		cancel()
 		log.Fatal().Err(err).Msg("failed to open session store")
 	}
 
@@ -145,7 +160,7 @@ func New(cfg config.Config, sessionPath string, debug bool) *Session {
 
 		Config: cfg,
 
-		DHT:       nil, // disabled for now
+		DHT:       dhtNode,
 		FilePool:  filepool.New(),
 		IOContext: gfs.NewIOContext(),
 		HTTP:      newTrackerHTTPClient(cfg.App.MaxHTTPParallel),

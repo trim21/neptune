@@ -159,7 +159,7 @@ func (d *Download) commitStateTransition(from, to State) {
 // transitions from the single commitStateTransition path (Start/Stop, recheck,
 // file-priority changes, errors, moves), so no caller has to remember to notify
 // each source individually. Loop-driven sources translate it into their own
-// scheduling actions (here tracker started/stopped).
+// scheduling actions (tracker started/stopped, DHT lookup wake/cancel).
 //
 // PendingDownloading, Checking and Moving leave the tracker chain untouched.
 // completed is NOT derived here: it is only sent explicitly by
@@ -167,6 +167,7 @@ func (d *Download) commitStateTransition(from, to State) {
 // manual recheck, file-priority changes) must not emit completed.
 func (d *Download) syncPeerSourceState(to State) {
 	d.tracker.onStateChange(to)
+	d.dht.onStateChange(to)
 }
 
 func (d *Download) clearPeerDownloadRequests() {
@@ -223,12 +224,13 @@ type Download struct {
 	cancel                 context.CancelFunc            // Never nil after New().
 	scheduleResponseSignal chan empty.Empty              // Never nil.
 	tracker                *trackerSource                // Never nil.
-	completedBm            *bm.Bitmap                    // Never nil.
-	missingBm              *bm.LockFreeBitmap            // Never nil.
-	wantedBm               *bm.Bitmap                    // Never nil.
-	selectedFilesSet       *bm.Bitmap                    // Never nil.
-	corruptedPieces        map[uint32]int                // Never nil.
-	moveCancel             context.CancelFunc            // nil unless a move operation is in progress
+	dht                    *dhtSource
+	completedBm            *bm.Bitmap         // Never nil.
+	missingBm              *bm.LockFreeBitmap // Never nil.
+	wantedBm               *bm.Bitmap         // Never nil.
+	selectedFilesSet       *bm.Bitmap         // Never nil.
+	corruptedPieces        map[uint32]int     // Never nil.
+	moveCancel             context.CancelFunc // nil unless a move operation is in progress
 	s                      downloadState
 	info                   meta.Info
 	backgroundWg           sync.WaitGroup

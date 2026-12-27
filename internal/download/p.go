@@ -760,7 +760,7 @@ func (p *peerImpl) start(skipHandshake bool) {
 	defer p.Close()
 
 	_ = p.Conn.SetWriteDeadline(time.Now().Add(time.Second * 30))
-	if err := proto.SendHandshake(p.Conn, p.d.info.Hash, NewPeerID(), p.d.private); err != nil {
+	if err := proto.SendHandshake(p.Conn, p.d.info.Hash, NewPeerID(), p.d.private, p.d.dhtRunning()); err != nil {
 		p.logger().Trace().Err(err).Msg("failed to send handshake to addrPort")
 		return
 	}
@@ -1036,8 +1036,8 @@ func (p *peerImpl) start(skipHandshake bool) {
 
 			p.allowFast.Set(event.Index)
 		case proto.Port:
-			if !p.d.private && p.d.session.DHT != nil {
-				p.d.session.DHT.AddPeer(netip.AddrPortFrom(p.Address.Addr(), event.Port))
+			if !p.d.private && !p.d.info.Private && event.Port != 0 && p.d.session != nil && p.d.session.DHT != nil {
+				p.d.session.DHT.ConsiderNode(netip.AddrPortFrom(p.Address.Addr().Unmap(), event.Port))
 			}
 		case proto.Suggest:
 		// currently ignored and unsupported
@@ -1081,6 +1081,10 @@ func (p *peerImpl) sendInitPayload() {
 	if err != nil {
 		p.Close()
 		return
+	}
+
+	if p.dhtEnabled && p.d.dhtRunning() {
+		p.sendEventX(Event{Event: proto.Port, Port: p.d.session.DHT.Port})
 	}
 
 	if p.subExtensions {

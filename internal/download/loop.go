@@ -92,6 +92,7 @@ func (d *Download) AsyncCheck() error {
 func (d *Download) startRuntime() {
 	d.startBackground()
 	d.goBackground(d.tracker.runLoop)
+	d.goBackground(d.dht.runLoop)
 	d.saveResume()
 }
 
@@ -150,7 +151,7 @@ func (d *Download) startBackground() {
 	})
 }
 
-// startPeerIntake consumes discovered peers (tracker announce, PEX) and adds
+// startPeerIntake consumes discovered peers (tracker announce, DHT, PEX) and adds
 // them to the peer list, then wakes the connection loop. Running in its own
 // goroutine decouples peer injection from connection dispatch: a loop blocked
 // on DialSem can never block tracker announces.

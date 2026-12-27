@@ -32,9 +32,19 @@ func TestPeerSourceLifecycleDispatch(t *testing.T) {
 
 	d.syncPeerSourceState(Downloading)
 	assert.True(t, d.tracker.IsActive(), "trackerSource must start Trackers on Downloading")
+	select {
+	case <-d.dht.wakeCh:
+	default:
+		t.Fatal("dhtSource must be notified on Downloading via syncPeerSourceState")
+	}
 
 	d.syncPeerSourceState(Stopped)
 	assert.False(t, d.tracker.IsActive(), "trackerSource must stop Trackers on Stopped")
+	select {
+	case <-d.dht.wakeCh:
+	default:
+		t.Fatal("dhtSource must be notified on Stopped via syncPeerSourceState")
+	}
 }
 
 func TestDownloadReannounceSemantics(t *testing.T) {
