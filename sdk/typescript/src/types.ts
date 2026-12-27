@@ -76,6 +76,15 @@ export interface Tracker {
   tier: number;
 }
 
+/** Per-tracker scrape stats and optional error from `torrent.scrape`. */
+export interface TrackerScrapeResult {
+  url: string;
+  complete: number;
+  incomplete: number;
+  downloaded?: number;
+  error?: string;
+}
+
 /** Basic torrent metadata from `torrent.get`. */
 export interface TorrentInfo {
   name: string;
@@ -100,6 +109,10 @@ export interface TorrentPeers {
 
 export interface TorrentTrackers {
   trackers: Tracker[];
+}
+
+export interface TorrentScrape {
+  trackers: TrackerScrapeResult[];
 }
 
 export interface AddTorrentResult {

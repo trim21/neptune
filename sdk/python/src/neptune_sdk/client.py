@@ -43,6 +43,7 @@ from .models import (
     TorrentInfo,
     TorrentListResponse,
     TorrentPeersResponse,
+    TorrentScrapeResponse,
     TorrentTrackersResponse,
     TransferConfig,
     TransferSummary,
@@ -198,6 +199,13 @@ class NeptuneClient:
         return _validate(
             TorrentTrackersResponse,
             self._call("torrent.trackers", InfoHashRequest(info_hash=info_hash)),
+        )
+
+    def torrent_scrape(self, info_hash: str) -> TorrentScrapeResponse:
+        """Scrape all trackers of a torrent (HTTP /scrape or UDP scrape)."""
+        return _validate(
+            TorrentScrapeResponse,
+            self._call("torrent.scrape", InfoHashRequest(info_hash=info_hash)),
         )
 
     def torrent_add_tracker(self, info_hash: str, url: str, *, tier: int = 0) -> None:

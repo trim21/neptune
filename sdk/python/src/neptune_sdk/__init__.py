@@ -25,9 +25,11 @@ from .models import (
     TorrentInfo,
     TorrentListResponse,
     TorrentPeersResponse,
+    TorrentScrapeResponse,
     TorrentState,
     TorrentTrackersResponse,
     Tracker,
+    TrackerScrapeResult,
     TransferSummary,
     UpdateCustomRequest,
 )
@@ -64,8 +66,10 @@ __all__ = [
     "TorrentInfo",
     "TorrentListResponse",
     "TorrentPeersResponse",
+    "TorrentScrapeResponse",
     "TorrentTrackersResponse",
     "TorrentState",
     "Tracker",
+    "TrackerScrapeResult",
     "TransferSummary",
 ]
