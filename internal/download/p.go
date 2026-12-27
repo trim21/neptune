@@ -455,7 +455,10 @@ func (p *peerImpl) sendBlockRequests() {
 	}
 
 	p.wm.Lock()
-	err := p.flushLocked()
+	err := p.w.Flush()
+	if err == nil {
+		p.lastSend.Store(time.Now().Unix())
+	}
 	p.wm.Unlock()
 	if err != nil {
 		p.Close()
@@ -1129,10 +1132,6 @@ func (p *peerImpl) sendEvent(e Event) error {
 		return nil
 	}
 
-	return p.flushLocked()
-}
-
-func (p *peerImpl) flushLocked() error {
 	if err := p.w.Flush(); err != nil {
 		return err
 	}
