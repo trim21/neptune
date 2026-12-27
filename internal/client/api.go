@@ -32,7 +32,7 @@ import (
 
 var (
 	errTrackerURLMissingHost = errors.New("tracker url must have a host")
-	errTrackerURLBadScheme   = errors.New("only http/https tracker urls are supported")
+	errTrackerURLBadScheme   = errors.New("only http/https/udp tracker urls are supported")
 )
 
 type MainDataTorrent struct {
@@ -316,7 +316,7 @@ func (c *Client) AddTracker(h metainfo.Hash, trackerURL string, tier int) error 
 	if err != nil {
 		return fmt.Errorf("invalid tracker url: %w", err)
 	}
-	if u.Scheme != "http" && u.Scheme != "https" {
+	if u.Scheme != "http" && u.Scheme != "https" && u.Scheme != "udp" {
 		return fmt.Errorf("%w: %q", errTrackerURLBadScheme, u.Scheme)
 	}
 	if u.Host == "" {
