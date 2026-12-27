@@ -1133,11 +1133,22 @@ func (p *peerImpl) validateRequest(req proto.ChunkRequest) bool {
 		return false
 	}
 
+	// Blocks are requested at block-aligned offsets; only the trailing block
+	// of a piece may be shorter and must end exactly at the piece boundary.
+	if req.Begin%defaultBlockSize != 0 {
+		return false
+	}
+
 	pieceSize := p.d.info.PieceLen(req.PieceIndex)
 
 	// Use int64 arithmetic: Begin+Length on uint32 can overflow and bypass
 	// the range check, letting a malicious peer read arbitrary file offsets.
-	return int64(req.Begin)+int64(req.Length) <= pieceSize
+	end := int64(req.Begin) + int64(req.Length)
+	if end > pieceSize {
+		return false
+	}
+
+	return req.Length%defaultBlockSize == 0 || end == pieceSize
 }
 
 func (p *peerImpl) resIsValid(res *proto.ChunkResponse) (BlockClaim, bool) {
