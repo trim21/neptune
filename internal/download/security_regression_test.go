@@ -75,6 +75,62 @@ func TestValidateRequestRejectsOverflowedBegin(t *testing.T) {
 	}
 }
 
+// TestValidateRequestPartialLastBlock is a regression test: validateRequest
+// rejected any request whose length was not a multiple of defaultBlockSize,
+// so clients could not fetch the trailing partial block of the last piece,
+// while a zero-length request was accepted.
+func TestValidateRequestPartialLastBlock(t *testing.T) {
+	d := newTestDownload(t, 2, 4, piece_store.NewMemStore) // 64 KiB pieces
+	const partialLastSize = 3616
+	d.info.LastPieceSize = partialLastSize
+	d.info.TotalLength = d.info.PieceLength*int64(d.info.NumPieces-1) + partialLastSize
+	p := &peerImpl{d: d}
+	lastPiece := d.info.NumPieces - 1
+
+	tests := []struct {
+		name string
+		req  proto.ChunkRequest
+		want bool
+	}{
+		{
+			name: "partial trailing block of last piece",
+			req:  proto.ChunkRequest{PieceIndex: lastPiece, Begin: 0, Length: partialLastSize},
+			want: true,
+		},
+		{
+			name: "non-block-aligned range within piece",
+			req:  proto.ChunkRequest{PieceIndex: 0, Begin: 100, Length: 500},
+			want: true,
+		},
+		{
+			name: "zero length",
+			req:  proto.ChunkRequest{PieceIndex: 0, Begin: 0, Length: 0},
+			want: false,
+		},
+		{
+			name: "partial block past end of last piece",
+			req:  proto.ChunkRequest{PieceIndex: lastPiece, Begin: 1, Length: partialLastSize},
+			want: false,
+		},
+		{
+			name: "length above max request size",
+			req:  proto.ChunkRequest{PieceIndex: 0, Begin: 0, Length: 2*defaultBlockSize + 1},
+			want: false,
+		},
+		{
+			name: "max request size",
+			req:  proto.ChunkRequest{PieceIndex: 0, Begin: 0, Length: 2 * defaultBlockSize},
+			want: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, tt.want, p.validateRequest(tt.req))
+		})
+	}
+}
+
 // TestSetErrorDoesNotPanicOnEOF is a regression test: PieceStore.ReadChunk
 // used to surface a bare io.EOF when the backing file is truncated (disk
 // full, external modification); setError panicked on it, crashing the whole

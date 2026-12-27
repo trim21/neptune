@@ -1129,12 +1129,7 @@ func (p *peerImpl) validateRequest(req proto.ChunkRequest) bool {
 		return false
 	}
 
-	if req.Length%defaultBlockSize != 0 {
-		return false
-	}
-
-	// allow 16kib and 32 kib piece
-	if req.Length/defaultBlockSize > 2 {
+	if req.Length == 0 || req.Length > 2*defaultBlockSize {
 		return false
 	}
 
