@@ -91,7 +91,7 @@ func (d *Download) AsyncCheck() error {
 
 func (d *Download) startRuntime() {
 	d.startBackground()
-	d.goBackground(d.tracker.Run)
+	d.goBackground(d.tracker.runLoop)
 	d.saveResume()
 }
 
