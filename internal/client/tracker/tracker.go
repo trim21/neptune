@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"net/netip"
+	"net/url"
 	"slices"
 	"strconv"
 	"sync"
@@ -184,6 +185,7 @@ type Trackers struct {
 	wakeCh    chan struct{}
 	peersCh   chan<- []DiscoveredPeer
 	http      *resty.Client
+	udp       *udpClient
 	completed *bm.Bitmap
 
 	trackerSem  *semaphore.Weighted
@@ -237,6 +239,7 @@ func New(ctx context.Context, cfg Config) *Trackers {
 		Key:      cfg.Key,
 
 		http:       cfg.HTTP,
+		udp:        newUDPClient(ctx),
 		trackerSem: cfg.TrackerSem,
 		infoHash:   cfg.InfoHash,
 		peerID:     cfg.PeerID,
@@ -639,18 +642,19 @@ func (t *Trackers) Shutdown() {
 
 	for _, item := range trackers {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		_, err := t.announceReqWithSem(ctx, EventStopped, item.url, item.trackerID, 5*time.Second)
+		res := t.announceWithContext(ctx, item.url, item.trackerID, EventStopped, 5*time.Second)
 		cancel()
 
-		if err != nil {
+		if res.Err != nil {
 			t.mu.Lock()
 			if t.containsTrackerLocked(item.tr) {
-				item.tr.Err = err
+				item.tr.Err = res.Err
 				t.SetError(item.tr)
 			}
 			t.mu.Unlock()
 		}
 	}
+	t.udp.closeAll()
 }
 
 // loop owns the only timer. It dispatches at most one round at a time and
@@ -926,7 +930,7 @@ func (t *Trackers) attemptTiers(event AnnounceEvent, useEarliest bool) {
 			go func(j int, tr *Tracker) {
 				defer wg.Done()
 				tr.everAttempted.Store(true)
-				attempts[j].resp = t.announceHTTP(urls[j], trackerIDs[j], event)
+				attempts[j].resp = t.announceWithContext(t.ctx, urls[j], trackerIDs[j], event, 15*time.Second)
 			}(j, tr)
 		}
 		wg.Wait()
@@ -1068,11 +1072,11 @@ func (t *Trackers) announceStopped() {
 		wg.Add(1)
 		go func(item stoppedTracker) {
 			defer wg.Done()
-			_, err := t.announceReqWithSem(t.ctx, EventStopped, item.url, item.trackerID, 15*time.Second)
-			if err != nil {
+			res := t.announceWithContext(t.ctx, item.url, item.trackerID, EventStopped, 15*time.Second)
+			if res.Err != nil {
 				t.mu.Lock()
 				if t.containsTrackerLocked(item.tr) {
-					item.tr.Err = err
+					item.tr.Err = res.Err
 					t.SetError(item.tr)
 				}
 				t.mu.Unlock()
@@ -1145,8 +1149,19 @@ func jitterInterval(interval, minDelta time.Duration) time.Duration {
 	return jittered
 }
 
-func (t *Trackers) announceHTTP(url, trackerID string, event AnnounceEvent) AnnounceResponse {
-	resp, err := t.announceReqWithSem(t.ctx, event, url, trackerID, 15*time.Second)
+func (t *Trackers) announceWithContext(acquireCtx context.Context, rawURL, trackerID string, event AnnounceEvent, timeout time.Duration) AnnounceResponse {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return AnnounceResponse{Err: errgo.Wrap(err, "invalid tracker url")}
+	}
+	if u.Scheme == "udp" {
+		return t.announceUDP(acquireCtx, u, event, timeout)
+	}
+	return t.announceHTTP(acquireCtx, rawURL, trackerID, event, timeout)
+}
+
+func (t *Trackers) announceHTTP(acquireCtx context.Context, url, trackerID string, event AnnounceEvent, timeout time.Duration) AnnounceResponse {
+	resp, err := t.announceReqWithSem(acquireCtx, event, url, trackerID, timeout)
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) {
 			return AnnounceResponse{Err: errors.New("http request timeout")}
