@@ -455,7 +455,7 @@ func (p *peerImpl) sendBlockRequests() {
 	}
 
 	p.wm.Lock()
-	err := p.w.Flush()
+	err := p.flushLocked()
 	p.wm.Unlock()
 	if err != nil {
 		p.Close()
@@ -1129,7 +1129,15 @@ func (p *peerImpl) sendEvent(e Event) error {
 		return nil
 	}
 
-	return p.w.Flush()
+	return p.flushLocked()
+}
+
+func (p *peerImpl) flushLocked() error {
+	if err := p.w.Flush(); err != nil {
+		return err
+	}
+	p.lastSend.Store(time.Now().Unix())
+	return nil
 }
 
 func (p *peerImpl) validateRequest(req proto.ChunkRequest) bool {
