@@ -6,6 +6,7 @@
 package download
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -91,6 +92,28 @@ func TestOnPeerRequestQueueFullRestoresAndMarksBacklog(t *testing.T) {
 	require.True(t, d.uploadBacklog.Load())
 	// The request is back to pending and claimable again.
 	require.Len(t, p.ClaimPeerRequests(1), 1)
+}
+
+func TestReadPieceRangeCtxAllowsActiveStates(t *testing.T) {
+	for _, state := range []State{Downloading, Seeding} {
+		d := newTestDownload(t, 1, 1, piece_store.NewMemStore)
+		d.state.Store(uint32(state))
+
+		req := proto.ChunkRequest{PieceIndex: 0, Begin: 0, Length: defaultBlockSize}
+		err := d.readPieceRangeCtx(context.Background(), req, make([]byte, defaultBlockSize))
+		require.NoError(t, err, "state=%s", state)
+	}
+}
+
+func TestReadPieceRangeCtxRejectsInactiveStates(t *testing.T) {
+	for _, state := range []State{PendingDownloading, Checking, Stopped, Moving, Error} {
+		d := newTestDownload(t, 1, 1, piece_store.NewMemStore)
+		d.state.Store(uint32(state))
+
+		req := proto.ChunkRequest{PieceIndex: 0, Begin: 0, Length: defaultBlockSize}
+		err := d.readPieceRangeCtx(context.Background(), req, make([]byte, defaultBlockSize))
+		require.ErrorIs(t, err, errUploadPaused, "state=%s", state)
+	}
 }
 
 func TestProcessUploadWhilePausedRestoresAndMarksBacklog(t *testing.T) {
