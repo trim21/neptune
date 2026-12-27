@@ -53,6 +53,7 @@ func (d *Download) SetFilePriority(fileIDs []int, priority int) error {
 	}
 	d.s.mu.Unlock()
 
+	d.stateCond.Broadcast()
 	d.saveResume()
 	d.notifyPeersToRequest()
 
