@@ -85,25 +85,27 @@ func WithRefreshInterval(d time.Duration) Option {
 // DHT is a BEP 5 Kademlia node over a single UDP PacketConn. Start hands
 // exclusive ownership of conn (including Close on shutdown) to the DHT.
 type DHT struct {
-	ctx           context.Context
-	conn          net.PacketConn
-	txs           map[string]*pendingTx
-	maintenanceCh chan struct{}
-	routing       *routingTable
-	tokens        *tokenManager
-	storage       *peerStorage
-	limiter       *ipRateLimiter
-	cancel        context.CancelFunc
-	candidates    chan netip.AddrPort
-	opts          options
-	wg            sync.WaitGroup
-	reannounce    atomic.Int64
-	closeOnce     sync.Once
-	txMu          sync.Mutex
-	closed        atomic.Bool
-	badPackets    atomic.Uint32
-	Port          uint16
-	id            NodeID
+	ctx                context.Context
+	conn               net.PacketConn
+	txs                map[string]*pendingTx
+	maintenanceCh      chan struct{}
+	routing            *routingTable
+	tokens             *tokenManager
+	storage            *peerStorage
+	limiter            *ipRateLimiter
+	cancel             context.CancelFunc
+	candidates         chan netip.AddrPort
+	bootstrapSeedCache []netip.AddrPort
+	opts               options
+	wg                 sync.WaitGroup
+	reannounce         atomic.Int64
+	closeOnce          sync.Once
+	txMu               sync.Mutex
+	bootstrapMu        sync.Mutex
+	closed             atomic.Bool
+	badPackets         atomic.Uint32
+	Port               uint16
+	id                 NodeID
 }
 
 // Start launches a DHT node on conn. A nil conn returns a non-running instance
@@ -311,7 +313,7 @@ func (d *DHT) learnSender(id NodeID, from netip.AddrPort) {
 	if id == d.id || d.routing == nil {
 		return
 	}
-	d.routing.addNode(nodeInfo{id: id, addr: from}, time.Now())
+	d.routing.learnSenderNode(nodeInfo{id: id, addr: from}, time.Now())
 	d.signalMaintenance()
 }
 
@@ -363,7 +365,7 @@ func (d *DHT) handleQuery(m krpcMsg, from netip.AddrPort) {
 		}
 
 		var port uint16
-		if m.a.hasImplied && m.a.impliedPort == 1 {
+		if m.a.hasImplied && m.a.impliedPort != 0 {
 			port = from.Port()
 		} else {
 			if !m.a.hasPort || m.a.port < 1 || m.a.port > 65535 {
@@ -373,7 +375,10 @@ func (d *DHT) handleQuery(m krpcMsg, from netip.AddrPort) {
 			port = uint16(m.a.port)
 		}
 
-		d.storage.put(m.a.infoHash, netip.AddrPortFrom(from.Addr().Unmap(), port), now)
+		if !d.storage.put(m.a.infoHash, netip.AddrPortFrom(from.Addr().Unmap(), port), now) {
+			d.writeTo(from, encodeErrorReply(m.t, protocolErrorCode, "storage full"))
+			return
+		}
 		d.learnSender(senderID, from)
 		d.writeTo(from, encodeAnnounceReply(m.t, d.id, int64(defaultReannounceInterval/time.Second)))
 	default:
@@ -396,6 +401,9 @@ func (d *DHT) candidateLoop() {
 	gcTicker := time.NewTicker(time.Minute)
 	defer gcTicker.Stop()
 
+	const maxConcurrentPings = 4
+	sem := make(chan struct{}, maxConcurrentPings)
+
 	for {
 		select {
 		case <-d.ctx.Done():
@@ -411,18 +419,26 @@ func (d *DHT) candidateLoop() {
 			if last, ok := recent[addr]; ok && now.Sub(last) < candidateRepingInterval {
 				continue
 			}
-			if len(recent) >= candidateRecentLimit {
+			select {
+			case sem <- struct{}{}:
+			default:
 				continue
+			}
+			if len(recent) >= candidateRecentLimit {
+				clear(recent)
 			}
 			recent[addr] = now
 
-			ctx, cancel := context.WithTimeout(d.ctx, d.queryTimeout())
-			id, err := d.ping(ctx, addr)
-			cancel()
-			if err == nil {
-				d.routing.addNode(nodeInfo{id: id, addr: addr}, time.Now())
-				d.signalMaintenance()
-			}
+			d.wg.Go(func() {
+				defer func() { <-sem }()
+				ctx, cancel := context.WithTimeout(d.ctx, d.queryTimeout())
+				id, err := d.ping(ctx, addr)
+				cancel()
+				if err == nil {
+					d.routing.addNode(nodeInfo{id: id, addr: addr}, time.Now())
+					d.signalMaintenance()
+				}
+			})
 		}
 	}
 }
@@ -546,6 +562,24 @@ func (d *DHT) bootstrapLoop() {
 }
 
 func (d *DHT) bootstrapOnce(ctx context.Context) bool {
+	if len(d.bootstrapNodes(ctx)) == 0 {
+		return false
+	}
+
+	d.findNode(ctx, d.id)
+	return true
+}
+
+// bootstrapSeedAddrs resolves bootstrap node addresses and caches them so later
+// re-bootstraps after routing loss do not need DNS again.
+func (d *DHT) bootstrapSeedAddrs(ctx context.Context) []netip.AddrPort {
+	d.bootstrapMu.Lock()
+	cached := append([]netip.AddrPort(nil), d.bootstrapSeedCache...)
+	d.bootstrapMu.Unlock()
+	if len(cached) > 0 {
+		return cached
+	}
+
 	seedAddrs := make([]netip.AddrPort, 0, maxBootstrapSeeds)
 	for _, a := range d.opts.bootstrapAddrs {
 		if a.IsValid() && a.Port() != 0 {
@@ -586,8 +620,20 @@ func (d *DHT) bootstrapOnce(ctx context.Context) bool {
 		}
 	}
 
+	if len(seedAddrs) > 0 {
+		d.bootstrapMu.Lock()
+		d.bootstrapSeedCache = append([]netip.AddrPort(nil), seedAddrs...)
+		d.bootstrapMu.Unlock()
+	}
+	return seedAddrs
+}
+
+// bootstrapNodes pings resolved bootstrap seeds, inserts reachable ones into the
+// routing table, and returns the reachable node infos for immediate use.
+func (d *DHT) bootstrapNodes(ctx context.Context) []nodeInfo {
+	seedAddrs := d.bootstrapSeedAddrs(ctx)
 	if len(seedAddrs) == 0 {
-		return false
+		return nil
 	}
 
 	type seedPing struct {
@@ -607,17 +653,16 @@ func (d *DHT) bootstrapOnce(ctx context.Context) bool {
 	}
 	wg.Wait()
 
-	alive := 0
+	nodes := make([]nodeInfo, 0, len(results))
 	for _, r := range results {
 		if r.ok {
-			d.routing.addNode(nodeInfo{id: r.id, addr: r.addr}, time.Now())
-			alive++
+			n := nodeInfo{id: r.id, addr: r.addr}
+			d.routing.addNode(n, time.Now())
+			nodes = append(nodes, n)
 		}
 	}
-	if alive == 0 {
-		return false
+	if len(nodes) > 0 {
+		d.signalMaintenance()
 	}
-
-	d.findNode(ctx, d.id)
-	return true
+	return nodes
 }

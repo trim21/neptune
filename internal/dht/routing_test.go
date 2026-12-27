@@ -82,7 +82,7 @@ func TestRoutingTableCapacityAndEviction(t *testing.T) {
 	require.Len(t, rt.buckets[0].candidates, 1)
 
 	now := t0.Add(time.Minute)
-	pingList := rt.markForPing(now, 10*time.Minute, kBucketSize)
+	pingList := rt.markForPing(now.Add(10*time.Minute), 10*time.Minute, kBucketSize)
 	require.NotEmpty(t, pingList)
 
 	// First target fails ping -> evicted and replaced by the waiting candidate.
@@ -156,4 +156,71 @@ func TestRoutingTableConcurrentAccess(t *testing.T) {
 
 func targetFor(i int) NodeID {
 	return NodeID{byte(i * 13)}
+}
+
+func TestRoutingTableMarkForPingSkipsHealthyWithCandidates(t *testing.T) {
+	var self NodeID
+	rt := newRoutingTable(self)
+	t0 := time.Now()
+	t1 := t0.Add(2 * time.Minute)
+
+	// Stale entry in a much higher bucket index (age 11m at check time).
+	highBucketID := NodeID{0x00, 0x40}
+	highAddr := addrWithPort(50)
+	rt.addNode(nodeInfo{id: highBucketID, addr: highAddr}, t0)
+
+	// Low-numbered bucket 0 filled later at t1 (age 9m at check time, still fresh)
+	// and holding waiting replacement candidates.
+	for i := range kBucketSize {
+		rt.addNode(nodeInfo{id: NodeID{0x80, byte(i)}, addr: addrWithPort(i + 1)}, t1)
+	}
+	rt.addNode(nodeInfo{id: NodeID{0x80, 0xff}, addr: addrWithPort(99)}, t1)
+	require.NotEmpty(t, rt.buckets[0].candidates)
+
+	checkAt := t0.Add(11 * time.Minute)
+	picked := rt.markForPing(checkAt, 10*time.Minute, kBucketSize)
+	require.Len(t, picked, 1, "only the stale entry should be selected, never fresh bucket-0 entries with candidates")
+	assert.Equal(t, highAddr, picked[0].addr, "stale high-index bucket entry must not starve behind fresh bucket-0 candidates")
+}
+
+func TestRoutingTableLearnSenderCannotHijackOrOverflowBucket(t *testing.T) {
+	var self NodeID
+	rt := newRoutingTable(self)
+	t0 := time.Now()
+
+	idX := NodeID{0x80, 0x01}
+	idY := NodeID{0x80, 0x02}
+	addrA := netip.MustParseAddrPort("203.0.113.1:6881")
+	addrB := netip.MustParseAddrPort("198.51.100.2:6881")
+	addrLoopback2 := netip.MustParseAddrPort("127.0.0.1:7002")
+
+	// Confirmed via verified ping response path.
+	rt.addNode(nodeInfo{id: idX, addr: addrA}, t0)
+
+	// Unverified query claiming idX from a different address must neither overwrite
+	// addrA nor refresh the liveness timestamp of the confirmed entry.
+	rt.learnSenderNode(nodeInfo{id: idX, addr: addrB}, t0.Add(2*time.Second))
+	rt.mu.Lock()
+	require.Len(t, rt.buckets[0].entries, 1)
+	assert.Equal(t, addrA, rt.buckets[0].entries[0].addr, "unverified sender must not hijack node ID address")
+	assert.Equal(t, t0, rt.buckets[0].entries[0].lastSeen, "spoofed ID claim must not refresh liveness")
+	rt.mu.Unlock()
+
+	// Distinct ports on the same IP are allowed (multiple local 127.0.0.1 instances).
+	rt.learnSenderNode(nodeInfo{id: idY, addr: addrLoopback2}, t0.Add(3*time.Second))
+	rt.mu.Lock()
+	require.Len(t, rt.buckets[0].entries, 2)
+	rt.mu.Unlock()
+
+	// Unverified flood of distinct (id, addr) pairs never exceeds kBucketSize and
+	// never stuffs the bucket's replacement candidate cache.
+	for i := range 4 * kBucketSize {
+		id := NodeID{0x80, byte(i + 10)}
+		addr := netip.AddrPortFrom(netip.AddrFrom4([4]byte{198, 51, 100, byte(i%250 + 1)}), uint16(20000+i))
+		rt.learnSenderNode(nodeInfo{id: id, addr: addr}, t0.Add(time.Duration(i)*time.Second))
+	}
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	assert.LessOrEqual(t, len(rt.buckets[0].entries), kBucketSize)
+	assert.Empty(t, rt.buckets[0].candidates, "unverified sender queries must not fill candidate cache")
 }

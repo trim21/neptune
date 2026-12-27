@@ -1036,7 +1036,7 @@ func (p *peerImpl) start(skipHandshake bool) {
 
 			p.allowFast.Set(event.Index)
 		case proto.Port:
-			if !p.d.private && event.Port != 0 && p.d.session != nil && p.d.session.DHT != nil {
+			if !p.d.private && !p.d.info.Private && event.Port != 0 && p.d.session != nil && p.d.session.DHT != nil {
 				p.d.session.DHT.ConsiderNode(netip.AddrPortFrom(p.Address.Addr().Unmap(), event.Port))
 			}
 		case proto.Suggest:

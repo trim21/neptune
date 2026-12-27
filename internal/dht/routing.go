@@ -146,14 +146,53 @@ func (rt *routingTable) addNode(n nodeInfo, now time.Time) {
 	}
 }
 
+// learnSenderNode learns a node from an unverified incoming query. It refreshes
+// an existing entry only when reached at the same address (IP:port), never
+// rebinds a known node ID to a new address or refreshes its liveness on sender
+// claim alone, and only fills empty bucket slots (distinct ports on the same IP
+// remain allowed so multiple local instances sharing 127.0.0.1 interoperate).
+func (rt *routingTable) learnSenderNode(n nodeInfo, now time.Time) {
+	n, ok := normalizeNode(n)
+	if !ok {
+		return
+	}
+	idx := bucketIndex(rt.self, n.id)
+	if idx < 0 {
+		return
+	}
+
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+
+	b := &rt.buckets[idx]
+	for i := range b.entries {
+		e := &b.entries[i]
+		if e.addr == n.addr {
+			e.id = n.id
+			e.lastSeen = now
+			moveEntryToTail(b.entries, i)
+			return
+		}
+		if e.id == n.id {
+			return
+		}
+	}
+
+	if len(b.entries) >= kBucketSize {
+		return
+	}
+	b.entries = append(b.entries, bucketEntry{id: n.id, addr: n.addr, lastSeen: now})
+}
+
 func moveEntryToTail(entries []bucketEntry, i int) {
 	last := entries[len(entries)-1]
 	copy(entries[i:], entries[i+1:])
 	entries[len(entries)-1] = last
 }
 
-// markForPing picks up to limit entries that are stale or hold back waiting
-// candidates, marking them as ping-in-flight so they are not pinged twice.
+// markForPing picks up to limit entries whose lastSeen is older than staleAfter,
+// marking them as ping-in-flight so they are not pinged twice. Healthy entries
+// are never pinged merely because a bucket holds replacement candidates.
 func (rt *routingTable) markForPing(now time.Time, staleAfter time.Duration, limit int) []nodeInfo {
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
@@ -172,7 +211,7 @@ func (rt *routingTable) markForPing(now time.Time, staleAfter time.Duration, lim
 				}
 				e.pinging = false
 			}
-			if now.Sub(e.lastSeen) >= staleAfter || len(b.candidates) > 0 {
+			if now.Sub(e.lastSeen) >= staleAfter {
 				e.pinging = true
 				e.pingSentAt = now
 				out = append(out, nodeInfo{id: e.id, addr: e.addr})

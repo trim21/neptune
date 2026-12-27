@@ -326,3 +326,101 @@ func TestDownloadDHTPeerInjectionAndPrivateGuard(t *testing.T) {
 	assert.Equal(t, 0, stoppedD.peerList.Size())
 	assert.Empty(t, stoppedD.peersCh)
 }
+
+func TestDHTPeerLoopWakesOnSignalInsteadOfTimer(t *testing.T) {
+	seedNode := startDownloadTestDHT(t)
+	seedAddr := netip.AddrPortFrom(netip.AddrFrom4([4]byte{127, 0, 0, 1}), seedNode.Port)
+
+	var infoHash [20]byte
+	copy(infoHash[:], "dht-wake-signal-test")
+
+	announcer := startDownloadTestDHT(t, dht.WithBootstrapNodes(seedAddr))
+	require.Eventually(t, func() bool { return announcer.RoutingTableSize() >= 1 }, 5*time.Second, 20*time.Millisecond)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	_, err := announcer.GetPeers(ctx, infoHash)
+	require.NoError(t, err)
+	wantAddr := netip.AddrPortFrom(netip.AddrFrom4([4]byte{127, 0, 0, 1}), announcer.Port)
+
+	// DHT node with bootstrap enabled (overrides WithoutBootstrap default).
+	d := newTestDownload(t, 4, 1, piece_store.NewMemStore)
+	d.info.Hash = metainfo.Hash(infoHash)
+	d.private = false
+	d.session.DHT = startDownloadTestDHT(t, dht.WithBootstrapNodes(seedAddr), dht.WithQueryTimeout(time.Second))
+	d.dhtWakeCh = make(chan struct{}, 1)
+	d.peersCh = make(chan []tracker.DiscoveredPeer, 8)
+	d.state.Store(uint32(Stopped))
+	d.startPeerIntake()
+	d.goBackground(d.dhtPeerLoop)
+	t.Cleanup(func() {
+		d.cancel()
+		d.BackgroundWgWait()
+	})
+
+	// Simulate Start's transition publishing Downloading and signaling DHT via
+	// syncTrackerState. Initial stagger is 3..30s and periodic interval is 15..30m,
+	// so receiving peers within 2s proves the wake channel triggered the lookup.
+	d.state.Store(uint32(Downloading))
+	d.signalDHT()
+
+	require.Eventually(t, func() bool {
+		d.peerList.mu.Lock()
+		defer d.peerList.mu.Unlock()
+		for _, pp := range d.peerList.peers {
+			if pp.addrPort == wantAddr && pp.source&tracker.PeerSourceDHT != 0 {
+				return true
+			}
+		}
+		return false
+	}, 2*time.Second, 20*time.Millisecond, "woken DHT loop must find peers within 2s, not wait for stagger/timer")
+}
+
+func TestSignalDHTCancelsInFlightLookupOnStop(t *testing.T) {
+	blackholeConn, err := (&net.ListenConfig{}).ListenPacket(context.Background(), "udp4", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = blackholeConn.Close() })
+
+	pkts := make(chan []byte, 64)
+	// Answers ping so bootstrap succeeds, but never answers get_peers/find_node.
+	runFakeDHTListener(t, blackholeConn, [20]byte{1, 2, 3, 4}, pkts)
+	bhAddr := netip.AddrPortFrom(netip.AddrFrom4([4]byte{127, 0, 0, 1}), uint16(blackholeConn.LocalAddr().(*net.UDPAddr).Port))
+
+	d := newTestDownload(t, 4, 1, piece_store.NewMemStore)
+	d.info.Hash = metainfo.Hash{9, 9, 9}
+	d.private = false
+	// 5s per-query timeout: without stop-cancellation the lookup would stay busy for seconds.
+	d.session.DHT = startDownloadTestDHT(t, dht.WithBootstrapNodes(bhAddr), dht.WithQueryTimeout(5*time.Second))
+	d.dhtWakeCh = make(chan struct{}, 1)
+	d.state.Store(uint32(Downloading))
+	d.goBackground(d.dhtPeerLoop)
+	t.Cleanup(func() {
+		d.cancel()
+		d.BackgroundWgWait()
+	})
+
+	d.signalDHT()
+
+	deadline := time.After(3 * time.Second)
+waitGetPeers:
+	for {
+		select {
+		case pkt := <-pkts:
+			if bytes.Contains(pkt, []byte("get_peers")) {
+				break waitGetPeers
+			}
+		case <-deadline:
+			t.Fatal("timed out waiting for in-flight get_peers to reach blackhole")
+		}
+	}
+
+	start := time.Now()
+	d.state.Store(uint32(Stopped))
+	d.signalDHT()
+
+	require.Eventually(t, func() bool {
+		d.dhtLookupMu.Lock()
+		defer d.dhtLookupMu.Unlock()
+		return d.dhtLookupCancel == nil
+	}, time.Second, 10*time.Millisecond, "in-flight DHT lookup must be canceled on Stop, not run until queryTimeout")
+	assert.Less(t, time.Since(start), time.Second, "lookup cancellation latency must be far below 5s queryTimeout")
+}

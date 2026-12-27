@@ -42,7 +42,16 @@ func TestPeerStorageTTLAndLimits(t *testing.T) {
 	overflow := netip.MustParseAddrPort("203.0.113.250:39999")
 	assert.False(t, s2.put(ih2, overflow, t0), "new peer beyond maxPeersPerHash rejected")
 	assert.True(t, s2.put(ih2, netip.AddrPortFrom(netip.AddrFrom4([4]byte{10, 1, 0, 0}), 20000), t0.Add(time.Second)), "existing peer refresh still allowed")
-	assert.Len(t, s2.get(ih2, t0), maxPeersPerHash)
+	replyValues := s2.get(ih2, t0)
+	require.Len(t, replyValues, maxGetPeersReplyValues, "get_peers reply caps returned values below MTU")
+	uniq := make(map[string]bool, len(replyValues))
+	for _, v := range replyValues {
+		assert.Len(t, v, 6)
+		uniq[v] = true
+	}
+	assert.Len(t, uniq, maxGetPeersReplyValues, "capped sample values are distinct")
+	wireReply := encodeGetPeersReply("t1", NodeID{1}, []byte("0123456789012345"), replyValues, nil)
+	assert.Less(t, len(wireReply), 1400, "encoded get_peers values reply stays well under 1500-byte MTU")
 
 	// Info-hash map count cap.
 	s3 := newPeerStorage()
@@ -81,4 +90,24 @@ func TestIPRateLimiter(t *testing.T) {
 	rl.mu.Lock()
 	assert.Empty(t, rl.buckets)
 	rl.mu.Unlock()
+}
+
+func TestIPRateLimiterMapCap(t *testing.T) {
+	rl := newIPRateLimiter(10, 5)
+	now := time.Now()
+
+	for i := range maxRateLimiterIPs {
+		ip := netip.AddrFrom4([4]byte{10, byte(i >> 16), byte(i >> 8), byte(i)})
+		if !rl.allow(ip, now) {
+			t.Fatalf("IP %v unexpectedly rejected before map cap", ip)
+		}
+	}
+	require.Len(t, rl.buckets, maxRateLimiterIPs)
+
+	overflowIP := netip.MustParseAddr("203.0.113.254")
+	assert.False(t, rl.allow(overflowIP, now), "unknown IP beyond cap must be rejected without growing map")
+	assert.Len(t, rl.buckets, maxRateLimiterIPs, "bucket map must never exceed hard cap")
+
+	knownIP := netip.AddrFrom4([4]byte{10, 0, 0, 1})
+	assert.True(t, rl.allow(knownIP, now), "existing IP bucket is still served when map is full")
 }

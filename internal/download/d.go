@@ -168,6 +168,7 @@ func (d *Download) commitStateTransition(from, to State) {
 // finalizeDownloadCompletion, because "data verified complete" (resume,
 // manual recheck, file-priority changes) must not emit completed.
 func (d *Download) syncTrackerState(to State) {
+	d.signalDHT()
 	switch to {
 	case Stopped, Error:
 		if d.tracker.IsActive() {
@@ -240,9 +241,12 @@ type Download struct {
 	selectedFilesSet       *bm.Bitmap                    // Never nil.
 	corruptedPieces        map[uint32]int                // Never nil.
 	moveCancel             context.CancelFunc            // nil unless a move operation is in progress
+	dhtLookupCancel        context.CancelFunc            // non-nil while a DHT lookup is running
+	dhtWakeCh              chan struct{}                 // capacity-1 wakeup signal for dhtPeerLoop
 	s                      downloadState
 	info                   meta.Info
 	backgroundWg           sync.WaitGroup
+	dhtLookupMu            sync.Mutex
 	unchokeSlotIdx         int
 	wastedDupe             atomic.Int64
 	completedAt            atomic.Int64

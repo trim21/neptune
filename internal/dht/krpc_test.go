@@ -11,7 +11,69 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/trim21/go-bencode"
 )
+
+func TestKRPCInteropDecoding(t *testing.T) {
+	id := testNodeID(0x11)
+	target := testNodeID(0x22)
+
+	// Nested 'a' dict whose keys are not sorted ("target" > "id").
+	var a []byte
+	a = append(a, 'd')
+	a = appendKey(a, "target")
+	a = bencode.AppendStr(a, string(target[:]))
+	a = appendKey(a, "id")
+	a = bencode.AppendStr(a, string(id[:]))
+	a = append(a, 'e')
+
+	var q []byte
+	q = append(q, 'd')
+	q = appendKey(q, "a")
+	q = append(q, a...)
+	q = appendKey(q, "q")
+	q = bencode.AppendStr(q, "find_node")
+	q = appendKey(q, "t")
+	q = bencode.AppendStr(q, "tx1")
+	q = appendKey(q, "y")
+	q = bencode.AppendStr(q, "q")
+	q = append(q, 'e')
+
+	m, err := decodeKRPC(q)
+	require.NoError(t, err, "unsorted nested a dict must be accepted like relaxed top-level dict")
+	assert.Equal(t, "find_node", m.q)
+	assert.Equal(t, string(target[:]), m.a.target)
+	assert.Equal(t, string(id[:]), m.a.id)
+
+	// BEP 5: any non-zero implied_port means use the UDP source port.
+	impRaw, err := bencode.Marshal(map[string]any{
+		"t": "tx2", "y": "q", "q": "announce_peer",
+		"a": map[string]any{
+			"id": string(id[:]), "info_hash": string(id[:]),
+			"token": "tok", "implied_port": int64(7),
+		},
+	})
+	require.NoError(t, err)
+	impMsg, err := decodeKRPC(impRaw)
+	require.NoError(t, err)
+	assert.True(t, impMsg.a.hasImplied)
+	assert.Equal(t, int64(7), impMsg.a.impliedPort)
+
+	// Dual-stack nodes may include 18-byte IPv6 compact entries alongside IPv4 values.
+	v4 := "123456"
+	v6 := string(make([]byte, 18))
+	rRaw, err := bencode.Marshal(map[string]any{
+		"t": "tx3", "y": "r",
+		"r": map[string]any{
+			"id": string(id[:]), "token": "0123456789abcdef",
+			"values": []string{v4, v6},
+		},
+	})
+	require.NoError(t, err)
+	m, err = decodeKRPC(rRaw)
+	require.NoError(t, err, "18-byte IPv6 entries in values must not invalidate whole reply")
+	assert.Len(t, m.values, 2)
+}
 
 func testNodeID(fill byte) NodeID {
 	var id NodeID

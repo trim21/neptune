@@ -270,3 +270,100 @@ func TestDHTNilAndClosedSafety(t *testing.T) {
 	noConn.ConsiderNode(netip.MustParseAddrPort("127.0.0.1:6881"))
 	noConn.Close()
 }
+
+func TestLookupRebootstrapsWhenRoutingEmpty(t *testing.T) {
+	seed := startLocalDHT(t)
+	seedAddr := loopbackPortOf(seed)
+
+	announcer := startLocalDHT(t, WithBootstrapNodes(seedAddr), WithQueryTimeout(time.Second))
+	require.Eventually(t, func() bool { return announcer.RoutingTableSize() >= 1 }, 5*time.Second, 20*time.Millisecond)
+
+	var infoHash [20]byte
+	copy(infoHash[:], "rebootstrap-test")
+
+	ctx := ctxWithTimeout(t, 20*time.Second)
+	_, err := announcer.GetPeers(ctx, infoHash)
+	require.NoError(t, err)
+
+	// Node bootstraps once; afterwards bootstrapLoop exits and routing gets wiped
+	// (simulating losing all known nodes). GetPeers must recover by itself.
+	node := startLocalDHT(t, WithBootstrapNodes(seedAddr), WithQueryTimeout(time.Second))
+	require.Eventually(t, func() bool { return node.RoutingTableSize() >= 1 }, 5*time.Second, 20*time.Millisecond)
+
+	node.routing.mu.Lock()
+	for i := range node.routing.buckets {
+		node.routing.buckets[i] = kBucket{}
+	}
+	node.routing.mu.Unlock()
+	require.Equal(t, 0, node.RoutingTableSize(), "routing table wiped before recovery")
+
+	peers, err := node.GetPeers(ctx, infoHash)
+	require.NoError(t, err)
+	wantPeer := netip.AddrPortFrom(netip.AddrFrom4([4]byte{127, 0, 0, 1}), announcer.Port)
+	assert.Contains(t, peers, wantPeer, "lookup must re-bootstrap from cached seeds and find announced peer")
+	assert.Positive(t, node.RoutingTableSize(), "routing table refilled after re-bootstrap")
+}
+
+func TestAnnounceImpliedPortNonZeroUsesSourcePort(t *testing.T) {
+	b := startLocalDHT(t)
+	infoHash := [20]byte{1, 2, 3, 4, 5, 6, 7, 8, 9, 10}
+	senderID := NodeID{7, 7, 7}
+
+	extraConn, err := (&net.ListenConfig{}).ListenPacket(context.Background(), "udp4", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer extraConn.Close()
+	extraPort := uint16(extraConn.LocalAddr().(*net.UDPAddr).Port)
+	bAddr := udpAddrOf(loopbackPortOf(b))
+
+	sendAndRead := func(pkt []byte) krpcMsg {
+		t.Helper()
+		require.NoError(t, extraConn.SetDeadline(time.Now().Add(3*time.Second)))
+		_, err := extraConn.WriteTo(pkt, bAddr)
+		require.NoError(t, err)
+		buf := make([]byte, 2048)
+		n, _, err := extraConn.ReadFrom(buf)
+		require.NoError(t, err)
+		msg, err := decodeKRPC(buf[:n])
+		require.NoError(t, err)
+		return msg
+	}
+
+	tokReply := sendAndRead(encodeGetPeersQuery("gp-t1", senderID, infoHash))
+	require.Equal(t, "r", tokReply.y)
+	token := tokReply.token
+	require.NotEmpty(t, token)
+
+	// Build raw announce_peer with implied_port=7 (non-zero, non-one) and port=65000.
+	var a []byte
+	a = append(a, 'd')
+	a = appendKey(a, "id")
+	a = bencode.AppendStr(a, string(senderID[:]))
+	a = appendKey(a, "implied_port")
+	a = bencode.AppendInt(a, 7)
+	a = appendKey(a, "info_hash")
+	a = bencode.AppendStr(a, string(infoHash[:]))
+	a = appendKey(a, "port")
+	a = bencode.AppendInt(a, 65000)
+	a = appendKey(a, "token")
+	a = bencode.AppendBytes(a, token)
+	a = append(a, 'e')
+
+	var q []byte
+	q = append(q, 'd')
+	q = appendKey(q, "a")
+	q = append(q, a...)
+	q = appendKey(q, "q")
+	q = bencode.AppendStr(q, "announce_peer")
+	q = appendKey(q, "t")
+	q = bencode.AppendStr(q, "ap-t1")
+	q = appendKey(q, "y")
+	q = bencode.AppendStr(q, "q")
+	q = append(q, 'e')
+
+	reply := sendAndRead(q)
+	require.Equal(t, "r", reply.y, "announce_peer with implied_port=7 must succeed: %+v", reply)
+
+	want := compactValueString(netip.AddrPortFrom(netip.AddrFrom4([4]byte{127, 0, 0, 1}), extraPort))
+	assert.Contains(t, b.storage.get(string(infoHash[:]), time.Now()), want,
+		"non-zero implied_port must store UDP source port, not explicit port field")
+}

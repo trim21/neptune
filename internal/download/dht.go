@@ -29,6 +29,23 @@ func (d *Download) dhtRunning() bool {
 		d.session.DHT.Running()
 }
 
+// signalDHT wakes dhtPeerLoop for an immediate lookup when active (coalesced via
+// the buffered channel), and immediately aborts any in-flight lookup when the
+// download is no longer alive. Safe to call with a nil dhtWakeCh.
+func (d *Download) signalDHT() {
+	if !d.IsAlive() {
+		d.dhtLookupMu.Lock()
+		if d.dhtLookupCancel != nil {
+			d.dhtLookupCancel()
+		}
+		d.dhtLookupMu.Unlock()
+	}
+	select {
+	case d.dhtWakeCh <- struct{}{}:
+	default:
+	}
+}
+
 func (d *Download) dhtPeerLoop() {
 	if !d.dhtRunning() {
 		return
@@ -42,15 +59,35 @@ func (d *Download) dhtPeerLoop() {
 		select {
 		case <-d.ctx.Done():
 			return
+		case <-d.dhtWakeCh:
 		case <-timer.C:
 		}
 
 		if d.dhtRunning() && d.IsAlive() {
 			ctx, cancel := context.WithTimeout(d.ctx, dhtLookupTimeout)
-			d.dhtLookupOnce(ctx)
-			cancel()
+			d.dhtLookupMu.Lock()
+			if !d.IsAlive() {
+				d.dhtLookupMu.Unlock()
+				cancel()
+			} else {
+				d.dhtLookupCancel = cancel
+				d.dhtLookupMu.Unlock()
+
+				d.dhtLookupOnce(ctx)
+
+				d.dhtLookupMu.Lock()
+				d.dhtLookupCancel = nil
+				d.dhtLookupMu.Unlock()
+				cancel()
+			}
 		}
 
+		if !timer.Stop() {
+			select {
+			case <-timer.C:
+			default:
+			}
+		}
 		timer.Reset(d.nextDHTInterval())
 	}
 }
@@ -68,7 +105,7 @@ func (d *Download) dhtLookupOnce(ctx context.Context) {
 	}
 
 	peers, err := d.session.DHT.GetPeers(ctx, [20]byte(d.info.Hash))
-	if err != nil || len(peers) == 0 {
+	if err != nil || len(peers) == 0 || ctx.Err() != nil || !d.IsAlive() {
 		return
 	}
 

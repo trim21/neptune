@@ -233,6 +233,11 @@ func (d *DHT) lookup(ctx context.Context, target NodeID, collectPeers bool) look
 	for _, n := range d.routing.nearest(target, kBucketSize) {
 		addCandidate(n)
 	}
+	if len(cands) == 0 && d.opts.useBootstrap {
+		for _, n := range d.bootstrapNodes(ctx) {
+			addCandidate(n)
+		}
+	}
 
 	infoHash := [20]byte(target)
 	stallRounds := 0

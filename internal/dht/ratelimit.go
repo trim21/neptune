@@ -13,6 +13,7 @@ const (
 	defaultRatePerSec = 100
 	defaultRateBurst  = 200
 	limiterIdleExpiry = 5 * time.Minute
+	maxRateLimiterIPs = 65536
 )
 
 type ipRateLimiter struct {
@@ -46,6 +47,9 @@ func (l *ipRateLimiter) allow(ip netip.Addr, now time.Time) bool {
 
 	b, ok := l.buckets[ip]
 	if !ok {
+		if len(l.buckets) >= maxRateLimiterIPs {
+			return false
+		}
 		l.buckets[ip] = &ipTokenBucket{last: now, tokens: l.burst - 1}
 		return l.burst >= 1
 	}

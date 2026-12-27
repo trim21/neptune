@@ -12,9 +12,10 @@ import (
 )
 
 const (
-	peerTTL         = 30 * time.Minute
-	maxPeersPerHash = 256
-	maxInfoHashes   = 10000
+	peerTTL                = 30 * time.Minute
+	maxPeersPerHash        = 256
+	maxInfoHashes          = 10000
+	maxGetPeersReplyValues = 32
 )
 
 type peerStorage struct {
@@ -53,19 +54,24 @@ func (s *peerStorage) put(infoHash string, peer netip.AddrPort, now time.Time) b
 	return true
 }
 
-// get returns unexpired peers as 6-byte compact IPv4:port strings sorted for
-// deterministic output.
+// get returns up to maxGetPeersReplyValues unexpired peers as 6-byte compact
+// IPv4:port strings. Capping before sorting samples an unbiased subset from map
+// order and keeps replies small enough to avoid IP fragmentation. The selected
+// values are sorted for deterministic wire output.
 func (s *peerStorage) get(infoHash string, now time.Time) []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	m := s.entries[infoHash]
-	out := make([]string, 0, len(m))
+	out := make([]string, 0, min(len(m), maxGetPeersReplyValues))
 	for peer, exp := range m {
 		if now.After(exp) {
 			continue
 		}
 		out = append(out, compactValueString(peer))
+		if len(out) >= maxGetPeersReplyValues {
+			break
+		}
 	}
 	slices.Sort(out)
 	return out

@@ -131,7 +131,7 @@ func decodeKRPC(data []byte) (krpcMsg, error) {
 				return krpcMsg{}, errInvalidPacket
 			}
 			for _, v := range values {
-				if len(v) != 6 {
+				if len(v) != 6 && len(v) != 18 {
 					return krpcMsg{}, errInvalidPacket
 				}
 			}
@@ -196,7 +196,7 @@ func decodeArgs(raw map[string]bencode.RawBytes) (krpcArgs, error) {
 		return a, errInvalidPacket
 	}
 	a.impliedPort, a.hasImplied, err = rawInt(raw, "implied_port", false)
-	if err != nil || (a.hasImplied && (a.impliedPort < 0 || a.impliedPort > 1)) {
+	if err != nil {
 		return a, errInvalidPacket
 	}
 	return a, nil
@@ -219,7 +219,7 @@ func rawDict(m map[string]bencode.RawBytes, key string) (map[string]bencode.RawB
 		return nil, errInvalidPacket
 	}
 	var out map[string]bencode.RawBytes
-	if err := bencode.Unmarshal(v, &out); err != nil {
+	if err := bencode.UnmarshalRelaxed(v, &out); err != nil {
 		return nil, errInvalidPacket
 	}
 	return out, nil
