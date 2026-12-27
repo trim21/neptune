@@ -4,6 +4,7 @@
 package dht
 
 import (
+	"math/rand/v2"
 	"net/netip"
 	"slices"
 	"sync"
@@ -223,4 +224,74 @@ func TestRoutingTableLearnSenderCannotHijackOrOverflowBucket(t *testing.T) {
 	defer rt.mu.Unlock()
 	assert.LessOrEqual(t, len(rt.buckets[0].entries), kBucketSize)
 	assert.Empty(t, rt.buckets[0].candidates, "unverified sender queries must not fill candidate cache")
+}
+
+func TestMoveEntryToTailRotatesWithoutLosingOrDuplicating(t *testing.T) {
+	entries := []bucketEntry{
+		{id: NodeID{1}, lastSeen: time.Unix(1, 0)},
+		{id: NodeID{2}, lastSeen: time.Unix(2, 0)},
+		{id: NodeID{3}, lastSeen: time.Unix(3, 0)},
+	}
+	moveEntryToTail(entries, 0)
+	require.Len(t, entries, 3)
+	assert.Equal(t, NodeID{2}, entries[0].id)
+	assert.Equal(t, NodeID{3}, entries[1].id)
+	assert.Equal(t, NodeID{1}, entries[2].id)
+}
+
+func TestRoutingTableNoDuplicatesUnderCrossKeyCollisions(t *testing.T) {
+	var self NodeID
+	rt := newRoutingTable(self)
+	t0 := time.Now()
+
+	// All IDs land in bucket 0 (top bit differs from self=0) and share a tiny
+	// address pool so id/addr pairings repeatedly cross-collide.
+	var ids []NodeID
+	for i := byte(1); i <= 16; i++ {
+		ids = append(ids, NodeID{0x80, i})
+	}
+	var addrs []netip.AddrPort
+	for p := 20000; p < 20016; p++ {
+		addrs = append(addrs, netip.AddrPortFrom(netip.AddrFrom4([4]byte{127, 0, 0, 1}), uint16(p)))
+	}
+
+	rnd := rand.New(rand.NewPCG(42, 99))
+	assertInvariant := func(step int) {
+		t.Helper()
+		rt.mu.Lock()
+		defer rt.mu.Unlock()
+		for bi := range rt.buckets {
+			be := rt.buckets[bi].entries
+			if len(be) > kBucketSize {
+				t.Fatalf("step %d bucket %d exceeds kBucketSize: %d", step, bi, len(be))
+			}
+			for i := range be {
+				for j := i + 1; j < len(be); j++ {
+					if be[i].id == be[j].id || be[i].addr == be[j].addr {
+						t.Fatalf("step %d duplicate entry in bucket %d: %+v and %+v", step, bi, be[i], be[j])
+					}
+				}
+			}
+		}
+	}
+
+	for step := range 10000 {
+		n := nodeInfo{
+			id:   ids[rnd.IntN(len(ids))],
+			addr: addrs[rnd.IntN(len(addrs))],
+		}
+		ts := t0.Add(time.Duration(step) * time.Millisecond)
+		switch rnd.IntN(3) {
+		case 0, 1:
+			rt.addNode(n, ts)
+		default:
+			rt.learnSenderNode(n, ts)
+		}
+		if step%200 == 199 {
+			for _, target := range rt.markForPing(ts.Add(11*time.Minute), 10*time.Minute, kBucketSize) {
+				rt.pingResult(target, rnd.IntN(2) == 0, ts)
+			}
+		}
+		assertInvariant(step)
+	}
 }

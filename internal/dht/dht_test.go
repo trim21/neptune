@@ -24,7 +24,7 @@ func startLocalDHT(t *testing.T, opts ...Option) *DHT {
 	require.NoError(t, err)
 
 	all := make([]Option, 0, 2+len(opts))
-	all = append(all, WithoutBootstrap(), WithQueryTimeout(2*time.Second))
+	all = append(all, WithoutBootstrap(), WithQueryTimeout(500*time.Millisecond))
 	all = append(all, opts...)
 	d := Start(conn, uint16(conn.LocalAddr().(*net.UDPAddr).Port), all...)
 	t.Cleanup(d.Close)

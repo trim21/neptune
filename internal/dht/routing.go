@@ -99,8 +99,10 @@ func normalizeNode(n nodeInfo) (nodeInfo, bool) {
 	return n, true
 }
 
-// addNode inserts or refreshes a confirmed node. When the bucket is full the
-// node is kept in a bounded candidate list and a liveness ping is signalled.
+// addNode inserts or refreshes a confirmed node. Each bucket invariant keeps
+// node IDs and IP:port addresses pairwise distinct so partial-key updates can
+// never replicate one node's key across slots. When the bucket is full the node
+// is kept in a bounded candidate list and a liveness ping is signalled.
 func (rt *routingTable) addNode(n nodeInfo, now time.Time) {
 	n, ok := normalizeNode(n)
 	if !ok {
@@ -115,16 +117,35 @@ func (rt *routingTable) addNode(n nodeInfo, now time.Time) {
 	defer rt.mu.Unlock()
 
 	b := &rt.buckets[idx]
-	for i := range b.entries {
-		e := &b.entries[i]
-		if e.id == n.id || e.addr == n.addr {
-			e.id = n.id
-			e.addr = n.addr
-			e.lastSeen = now
-			e.pinging = false
+	for {
+		idIdx, addrIdx := -1, -1
+		for i := range b.entries {
+			if b.entries[i].id == n.id {
+				idIdx = i
+			}
+			if b.entries[i].addr == n.addr {
+				addrIdx = i
+			}
+		}
+		if idIdx >= 0 && addrIdx >= 0 && idIdx != addrIdx {
+			// Confirmed response from n.id at n.addr supersedes its old address
+			// entry; drop that stale entry before updating the target entry.
+			b.entries = slices.Delete(b.entries, idIdx, idIdx+1)
+			continue
+		}
+		i := idIdx
+		if i < 0 {
+			i = addrIdx
+		}
+		if i >= 0 {
+			b.entries[i].id = n.id
+			b.entries[i].addr = n.addr
+			b.entries[i].lastSeen = now
+			b.entries[i].pinging = false
 			moveEntryToTail(b.entries, i)
 			return
 		}
+		break
 	}
 
 	if len(b.entries) < kBucketSize {
@@ -132,25 +153,22 @@ func (rt *routingTable) addNode(n nodeInfo, now time.Time) {
 		return
 	}
 
-	for i := range b.candidates {
+	for i := len(b.candidates) - 1; i >= 0; i-- {
 		if b.candidates[i].id == n.id || b.candidates[i].addr == n.addr {
-			copy(b.candidates[i:], b.candidates[i+1:])
-			b.candidates[len(b.candidates)-1] = n
-			return
+			b.candidates = slices.Delete(b.candidates, i, i+1)
 		}
 	}
 	b.candidates = append(b.candidates, n)
 	if len(b.candidates) > maxBucketCands {
-		copy(b.candidates, b.candidates[len(b.candidates)-maxBucketCands:])
-		b.candidates = b.candidates[:maxBucketCands]
+		b.candidates = slices.Delete(b.candidates, 0, len(b.candidates)-maxBucketCands)
 	}
 }
 
-// learnSenderNode learns a node from an unverified incoming query. It refreshes
-// an existing entry only when reached at the same address (IP:port), never
-// rebinds a known node ID to a new address or refreshes its liveness on sender
-// claim alone, and only fills empty bucket slots (distinct ports on the same IP
-// remain allowed so multiple local instances sharing 127.0.0.1 interoperate).
+// learnSenderNode learns a node from an unverified incoming query while keeping
+// the bucket's ID and address uniqueness invariant. A claim for an already-known
+// node ID is ignored; an existing endpoint may adopt a new (not-yet-known) node
+// ID. Distinct ports on the same IP remain allowed so multiple local instances
+// sharing 127.0.0.1 interoperate.
 func (rt *routingTable) learnSenderNode(n nodeInfo, now time.Time) {
 	n, ok := normalizeNode(n)
 	if !ok {
@@ -166,14 +184,15 @@ func (rt *routingTable) learnSenderNode(n nodeInfo, now time.Time) {
 
 	b := &rt.buckets[idx]
 	for i := range b.entries {
-		e := &b.entries[i]
-		if e.addr == n.addr {
-			e.id = n.id
-			e.lastSeen = now
-			moveEntryToTail(b.entries, i)
+		if b.entries[i].id == n.id {
 			return
 		}
-		if e.id == n.id {
+	}
+	for i := range b.entries {
+		if b.entries[i].addr == n.addr {
+			b.entries[i].id = n.id
+			b.entries[i].lastSeen = now
+			moveEntryToTail(b.entries, i)
 			return
 		}
 	}
@@ -185,9 +204,12 @@ func (rt *routingTable) learnSenderNode(n nodeInfo, now time.Time) {
 }
 
 func moveEntryToTail(entries []bucketEntry, i int) {
-	last := entries[len(entries)-1]
+	if i < 0 || i >= len(entries)-1 {
+		return
+	}
+	cur := entries[i]
 	copy(entries[i:], entries[i+1:])
-	entries[len(entries)-1] = last
+	entries[len(entries)-1] = cur
 }
 
 // markForPing picks up to limit entries whose lastSeen is older than staleAfter,
