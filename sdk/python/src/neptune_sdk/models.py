@@ -94,17 +94,6 @@ class Tracker:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class TrackerScrapeResult:
-    """Per-tracker scrape stats and error from torrent.scrape."""
-
-    url: str
-    complete: int = 0
-    incomplete: int = 0
-    downloaded: int | None = None
-    error: str = ""
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
 class TorrentInfo:
     """Basic torrent metadata from torrent.get."""
 
@@ -344,13 +333,6 @@ class TorrentTrackersResponse:
     """Response for torrent.trackers."""
 
     trackers: list[Tracker]
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class TorrentScrapeResponse:
-    """Response for torrent.scrape."""
-
-    trackers: list[TrackerScrapeResult]
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

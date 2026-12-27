@@ -5,7 +5,6 @@ package client
 
 import (
 	"bytes"
-	"context"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -24,7 +23,6 @@ import (
 	"github.com/trim21/errgo"
 	"go.uber.org/multierr"
 
-	"neptune/internal/client/tracker"
 	"neptune/internal/download"
 	"neptune/internal/meta"
 	"neptune/internal/metainfo"
@@ -365,20 +363,6 @@ func (c *Client) Reannounce(h metainfo.Hash) error {
 		return errors.New("reannounce not allowed yet: earliest interval not expired")
 	}
 	return nil
-}
-
-// ScrapeTrackers scrapes all trackers of a torrent. Per-tracker scrape failures
-// are reported in each result's Error field; an error is only returned when the
-// torrent itself does not exist.
-func (c *Client) ScrapeTrackers(ctx context.Context, h metainfo.Hash) ([]tracker.ScrapeResult, error) {
-	c.m.RLock()
-	d, ok := c.downloadMap[h]
-	c.m.RUnlock()
-	if !ok {
-		return nil, fmt.Errorf("torrent %s not exists", h)
-	}
-
-	return d.ScrapeTrackers(ctx), nil
 }
 
 func (c *Client) RemoveTorrent(h metainfo.Hash, removeData bool) error {

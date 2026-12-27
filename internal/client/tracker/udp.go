@@ -23,7 +23,6 @@ const (
 	udpProtocolID     uint64 = 0x41727101980
 	udpActionConnect  uint32 = 0
 	udpActionAnnounce uint32 = 1
-	udpActionScrape   uint32 = 2
 	udpActionError    uint32 = 3
 
 	udpConnectionTTL = 60 * time.Second

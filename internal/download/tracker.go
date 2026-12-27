@@ -4,7 +4,6 @@
 package download
 
 import (
-	"context"
 	"net/netip"
 
 	"github.com/samber/lo"
@@ -32,11 +31,6 @@ func (d *Download) RemoveTracker(url string) {
 // ReplaceTrackers replaces tracker URLs matching keys with their mapped values.
 func (d *Download) ReplaceTrackers(replacements map[string]string) {
 	d.tracker.Replace(replacements)
-}
-
-// ScrapeTrackers queries every configured tracker for this torrent's swarm stats.
-func (d *Download) ScrapeTrackers(ctx context.Context) []tracker.ScrapeResult {
-	return d.tracker.Scrape(ctx)
 }
 
 // Reannounce triggers an immediate regular reannounce to all eligible trackers.

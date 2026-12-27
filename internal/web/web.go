@@ -114,7 +114,6 @@ func New(c *client.Client, token string, enableDebug bool) http.Handler {
 	removeTracker(h, c)
 	replaceTrackers(h, c)
 	reannounceTorrent(h, c)
-	scrapeTorrent(h, c)
 
 	addTorrent(h, c)
 	removeTorrent(h, c)

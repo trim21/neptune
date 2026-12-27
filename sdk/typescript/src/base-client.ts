@@ -29,7 +29,6 @@ import type {
   TorrentInfo,
   TorrentList,
   TorrentPeers,
-  TorrentScrape,
   TorrentTrackers,
   TransferConfig,
   TransferSummary,
@@ -59,7 +58,6 @@ export interface NeptuneMethodMap {
   'torrent.files': { params: InfoHashParams; result: TorrentFiles; };
   'torrent.peers': { params: InfoHashParams; result: TorrentPeers; };
   'torrent.trackers': { params: InfoHashParams; result: TorrentTrackers; };
-  'torrent.scrape': { params: InfoHashParams; result: TorrentScrape; };
   'torrent.add': { params: AddTorrentParams; result: AddTorrentResult; };
   'torrent.remove': { params: RemoveTorrentParams; result: void; };
   'torrent.start': { params: InfoHashParams; result: void; };

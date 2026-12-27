@@ -284,7 +284,7 @@ func TestUDPAnnounceMalformedResponses(t *testing.T) {
 				reply(udpConnectReply(req, 777))
 			case udpActionAnnounce:
 				if badOnce.CompareAndSwap(false, true) {
-					reply(udpTestHeader(udpActionScrape, udpReqTxn(req), 20))
+					reply(udpTestHeader(99, udpReqTxn(req), 20))
 					return
 				}
 				reply(udpAnnounceReply(req, 300, 0, 1, nil))
@@ -375,87 +375,5 @@ func TestUDPAnnounceContextCancelAndTimeout(t *testing.T) {
 		require.Error(t, res.Err)
 		require.ErrorIs(t, res.Err, context.DeadlineExceeded)
 		require.Less(t, time.Since(start), 2*time.Second)
-	})
-}
-
-func TestUDPScrape(t *testing.T) {
-	infoHash := []byte{0x00, 0xff, 0x10, 0x20, 0x30, 0x40, 0x50, 0x60, 0x70, 0x80, 0x90, 0xa0, 0xb0, 0xc0, 0xd0, 0xe0, 0x11, 0x22, 0x33, 0x44}
-
-	t.Run("normal 12-byte record", func(t *testing.T) {
-		scrapeReqs := make(chan []byte, 1)
-		addr := startUDPTestServer(t, func(req []byte, reply func([]byte)) {
-			switch binary.BigEndian.Uint32(req[8:12]) {
-			case udpActionConnect:
-				reply(udpConnectReply(req, 7777))
-			case udpActionScrape:
-				scrapeReqs <- req
-				b := udpTestHeader(udpActionScrape, udpReqTxn(req), 20)
-				binary.BigEndian.PutUint32(b[8:12], 10)
-				binary.BigEndian.PutUint32(b[12:16], 55)
-				binary.BigEndian.PutUint32(b[16:20], 3)
-				reply(b)
-			}
-		})
-		ctx, cancel := context.WithCancel(t.Context())
-		defer cancel()
-		trackers := newUDPTestTrackers(ctx, string(infoHash), strings.Repeat("p", 20))
-
-		res := trackers.scrapeOne(ctx, "udp://"+addr+"/announce")
-		require.Empty(t, res.Error)
-		require.Equal(t, int64(10), res.Complete)
-		require.Equal(t, int64(3), res.Incomplete)
-		require.NotNil(t, res.Downloaded)
-		require.Equal(t, int64(55), *res.Downloaded)
-		gotReq := <-scrapeReqs
-		require.Len(t, gotReq, 36)
-		require.Equal(t, infoHash, gotReq[16:36])
-	})
-
-	t.Run("truncated record length fails", func(t *testing.T) {
-		addr := startUDPTestServer(t, func(req []byte, reply func([]byte)) {
-			if binary.BigEndian.Uint32(req[8:12]) == udpActionConnect {
-				reply(udpConnectReply(req, 1))
-				return
-			}
-			reply(udpTestHeader(udpActionScrape, udpReqTxn(req), 18))
-		})
-		ctx, cancel := context.WithCancel(t.Context())
-		defer cancel()
-		trackers := newUDPTestTrackers(ctx, string(infoHash), strings.Repeat("p", 20))
-
-		res := trackers.scrapeOne(ctx, "udp://"+addr+"/announce")
-		require.NotEmpty(t, res.Error)
-	})
-
-	t.Run("non-multiple of 12 record length fails", func(t *testing.T) {
-		addr := startUDPTestServer(t, func(req []byte, reply func([]byte)) {
-			if binary.BigEndian.Uint32(req[8:12]) == udpActionConnect {
-				reply(udpConnectReply(req, 1))
-				return
-			}
-			reply(udpTestHeader(udpActionScrape, udpReqTxn(req), 23))
-		})
-		ctx, cancel := context.WithCancel(t.Context())
-		defer cancel()
-		trackers := newUDPTestTrackers(ctx, string(infoHash), strings.Repeat("p", 20))
-
-		res := trackers.scrapeOne(ctx, "udp://"+addr+"/announce")
-		require.NotEmpty(t, res.Error)
-	})
-
-	t.Run("wrong action fails", func(t *testing.T) {
-		addr := startUDPTestServer(t, func(req []byte, reply func([]byte)) {
-			if binary.BigEndian.Uint32(req[8:12]) == udpActionConnect {
-				reply(udpConnectReply(req, 1))
-				return
-			}
-			reply(udpTestHeader(udpActionAnnounce, udpReqTxn(req), 20))
-		})
-		ctx, cancel := context.WithCancel(t.Context())
-		defer cancel()
-		trackers := newUDPTestTrackers(ctx, string(infoHash), strings.Repeat("p", 20))
-
-		res := trackers.scrapeOne(ctx, "udp://"+addr+"/announce")
-		require.NotEmpty(t, res.Error)
 	})
 }
