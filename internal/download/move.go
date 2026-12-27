@@ -9,23 +9,33 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"neptune/internal/piece_store"
 )
 
-func (d *Download) RequestMove(target string) error {
+type moveJob struct {
+	target        string
+	originalState State
+	ctx           context.Context
+	cancel        context.CancelFunc
+}
+
+func (d *Download) startMove(target string) (moveJob, error) {
+	if strings.TrimSpace(target) == "" {
+		return moveJob{}, errors.New("move target must not be empty")
+	}
+	targetAbs, err := filepath.Abs(target)
+	if err != nil {
+		return moveJob{}, err
+	}
+
 	transition, err := d.transition(Moving)
 	if err != nil {
-		return err
+		return moveJob{}, err
 	}
 	originalState := transition.from
 	d.stateCond.Broadcast()
-
-	target, err = filepath.Abs(target)
-	if err != nil {
-		d.finishMove(originalState)
-		return err
-	}
 
 	ctx, cancel := context.WithCancel(d.ctx)
 	d.moveCancelMu.Lock()
@@ -35,15 +45,20 @@ func (d *Download) RequestMove(target string) error {
 	if d.GetState() != Moving {
 		cancel()
 	}
+
+	return moveJob{target: targetAbs, originalState: originalState, ctx: ctx, cancel: cancel}, nil
+}
+
+func (d *Download) runMove(job moveJob) error {
 	finished := false
 	defer func() {
-		cancel()
+		job.cancel()
 		d.pieceDownloadRate.Reset()
 		d.moveCancelMu.Lock()
 		d.moveCancel = nil
 		d.moveCancelMu.Unlock()
 		if !finished {
-			d.finishMove(originalState)
+			d.finishMove(job.originalState)
 		}
 	}()
 
@@ -55,18 +70,44 @@ func (d *Download) RequestMove(target string) error {
 			d.pieceDownloadRate.Update(int(delta))
 		}
 	}
-	if err := d.store.Move(ctx, target, report); err != nil {
+	if err := d.store.Move(job.ctx, job.target, report); err != nil {
 		return err
 	}
 
 	d.s.mu.Lock()
-	d.s.basePath = target
-	d.s.downloadDir = target
+	d.s.basePath = job.target
+	d.s.downloadDir = job.target
 	d.s.mu.Unlock()
-	d.finishMove(originalState)
+	d.finishMove(job.originalState)
 	finished = true
 	d.saveResume()
 
+	return nil
+}
+
+func (d *Download) RequestMove(target string) error {
+	job, err := d.startMove(target)
+	if err != nil {
+		return err
+	}
+	return d.runMove(job)
+}
+
+func (d *Download) AsyncMove(target string) error {
+	job, err := d.startMove(target)
+	if err != nil {
+		return err
+	}
+
+	d.goBackground(func() {
+		if err := d.runMove(job); err != nil {
+			if errors.Is(err, context.Canceled) {
+				d.log.Debug().Err(err).Msg("move canceled")
+			} else {
+				d.log.Error().Err(err).Msg("move failed")
+			}
+		}
+	})
 	return nil
 }
 

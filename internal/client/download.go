@@ -59,5 +59,5 @@ func (c *Client) ScheduleMove(ih metainfo.Hash, targetBasePath string) error {
 	if !ok {
 		return download.ErrTorrentNotFound
 	}
-	return d.RequestMove(targetBasePath)
+	return d.AsyncMove(targetBasePath)
 }

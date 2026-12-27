@@ -69,6 +69,74 @@ func TestStopCancelsMoveAndKeepsStoppedState(t *testing.T) {
 	require.Equal(t, Stopped, d.GetState())
 }
 
+func TestAsyncMoveNonBlocking(t *testing.T) {
+	started := make(chan struct{})
+	release := make(chan struct{})
+	target := t.TempDir()
+
+	d := newTestDownload(t, 1, 1, func(info meta.Info) piece_store.PieceStore {
+		return &moveTestStore{
+			Store: piece_store.NewMemStore(info),
+			move: func(ctx context.Context, _ string, _ piece_store.MoveProgressFunc) error {
+				close(started)
+				select {
+				case <-release:
+					return nil
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			},
+		}
+	})
+
+	originalState := d.GetState()
+	require.NoError(t, d.AsyncMove(target))
+	require.Equal(t, Moving, d.GetState())
+
+	require.Error(t, d.AsyncMove(target))
+	require.Equal(t, Moving, d.GetState())
+
+	<-started
+	close(release)
+	d.BackgroundWgWait()
+
+	require.Equal(t, originalState, d.GetState())
+	require.Equal(t, target, d.BasePath())
+}
+
+func TestAsyncMoveFailureRestoresState(t *testing.T) {
+	d := newTestDownload(t, 1, 1, func(info meta.Info) piece_store.PieceStore {
+		return &moveTestStore{
+			Store: piece_store.NewMemStore(info),
+			move: func(context.Context, string, piece_store.MoveProgressFunc) error {
+				return errMoveTest
+			},
+		}
+	})
+
+	originalState := d.GetState()
+	originalBasePath := d.BasePath()
+
+	require.NoError(t, d.AsyncMove(t.TempDir()))
+	d.BackgroundWgWait()
+
+	require.Equal(t, originalState, d.GetState())
+	require.Equal(t, originalBasePath, d.BasePath())
+	require.Empty(t, d.ErrorMsg())
+}
+
+func TestAsyncMoveInvalidTarget(t *testing.T) {
+	d := newTestDownload(t, 1, 1, func(info meta.Info) piece_store.PieceStore {
+		return piece_store.NewMemStore(info)
+	})
+
+	originalState := d.GetState()
+	for _, target := range []string{"", "   ", "\t\n"} {
+		require.Error(t, d.AsyncMove(target))
+		require.Equal(t, originalState, d.GetState())
+	}
+}
+
 func TestPruneEmptyDirectories_EmptyDir(t *testing.T) {
 	tmp := t.TempDir()
 	dir := filepath.Join(tmp, "empty-dir")
