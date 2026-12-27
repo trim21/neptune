@@ -8,6 +8,7 @@ package session
 import (
 	"context"
 	"fmt"
+	"net"
 	"net/http"
 	"net/netip"
 	"path/filepath"
@@ -22,6 +23,7 @@ import (
 
 	"neptune/internal/bep40"
 	"neptune/internal/config"
+	"neptune/internal/dht"
 	"neptune/internal/mse"
 	"neptune/internal/pkg/filepool"
 	"neptune/internal/pkg/flowrate"
@@ -35,12 +37,13 @@ import (
 )
 
 // Session holds per-process shared resources: connection semaphore, rate
-// limiters, file pool, and configuration constants that do not change
+// limiters, file pool, DHT, and configuration constants that do not change
 // after startup.
 type Session struct {
 	Ctx                        context.Context
 	MSESelector                mse.CryptoSelector
 	DownloadLimiter            *ratelimit.Limiter
+	DHT                        *dht.DHT
 	FilePool                   *filepool.FilePool
 	IOContext                  *gfs.IOContext
 	HTTP                       *resty.Client
@@ -123,6 +126,12 @@ func New(cfg config.Config, sessionPath string, debug bool) *Session {
 		msePreferredCrypto = mse.CryptoMethodPlaintext
 	}
 
+	conn, err := (&net.ListenConfig{}).ListenPacket(ctx, "udp", fmt.Sprintf(":%d", cfg.App.P2PPort))
+	if err != nil {
+		log.Fatal().Err(err).Msg("failed to listen on dht")
+	}
+	_ = conn // reserved for DHT, currently disabled
+
 	st, err := store.Open(sessionPath)
 	if err != nil {
 		log.Fatal().Err(err).Msg("failed to open session store")
@@ -136,6 +145,7 @@ func New(cfg config.Config, sessionPath string, debug bool) *Session {
 
 		Config: cfg,
 
+		DHT:       nil, // disabled for now
 		FilePool:  filepool.New(),
 		IOContext: gfs.NewIOContext(),
 		HTTP:      newTrackerHTTPClient(cfg.App.MaxHTTPParallel),

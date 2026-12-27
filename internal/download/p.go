@@ -760,7 +760,7 @@ func (p *peerImpl) start(skipHandshake bool) {
 	defer p.Close()
 
 	_ = p.Conn.SetWriteDeadline(time.Now().Add(time.Second * 30))
-	if err := proto.SendHandshake(p.Conn, p.d.info.Hash, NewPeerID()); err != nil {
+	if err := proto.SendHandshake(p.Conn, p.d.info.Hash, NewPeerID(), p.d.private); err != nil {
 		p.logger().Trace().Err(err).Msg("failed to send handshake to addrPort")
 		return
 	}
@@ -1036,7 +1036,9 @@ func (p *peerImpl) start(skipHandshake bool) {
 
 			p.allowFast.Set(event.Index)
 		case proto.Port:
-		// DHT is not implemented; payload is already consumed by decodeEvents.
+			if !p.d.private && p.d.session.DHT != nil {
+				p.d.session.DHT.AddPeer(netip.AddrPortFrom(p.Address.Addr(), event.Port))
+			}
 		case proto.Suggest:
 		// currently ignored and unsupported
 		case proto.BitCometExtension:

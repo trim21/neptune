@@ -6,7 +6,6 @@
 package download
 
 import (
-	"fmt"
 	"io"
 	"net"
 	"net/netip"
@@ -16,6 +15,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"neptune/internal/dht"
 	"neptune/internal/piece_store"
 	"neptune/internal/proto"
 )
@@ -93,16 +93,28 @@ func TestSetErrorDoesNotPanicOnEOF(t *testing.T) {
 	assert.Contains(t, d.ErrorMsg(), "EOF")
 }
 
-// TestPortMessageIgnoredWithoutBreakingPeerLoop is a regression test: with DHT
-// unimplemented (session.DHT was nil), a Port message on a public torrent
-// dereferenced a nil *dht.DHT and panicked the process, while on a private
-// torrent it returned from the peer's main read loop and silently dropped the
-// connection.
-func TestPortMessageIgnoredWithoutBreakingPeerLoop(t *testing.T) {
-	for _, private := range []bool{false, true} {
-		t.Run(fmt.Sprintf("private=%v", private), func(t *testing.T) {
+// TestPortMessageDoesNotPanicOrClosePeerLoop is a regression test: a Port
+// message on a public torrent called AddPeer on a nil session.DHT and panicked
+// the process, while on a private torrent it returned from the peer's main read
+// loop and silently dropped the connection. Port must never terminate the peer
+// loop and must only be forwarded when a DHT instance exists on a public torrent.
+func TestPortMessageDoesNotPanicOrClosePeerLoop(t *testing.T) {
+	cases := []struct {
+		sessionDHT *dht.DHT
+		name       string
+		private    bool
+	}{
+		{private: false, name: "public without dht instance"},
+		{private: true, name: "private without dht instance"},
+		{sessionDHT: dht.Start(nil, 0), private: false, name: "public with dht instance"},
+		{sessionDHT: dht.Start(nil, 0), private: true, name: "private with dht instance"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
 			d := newTestDownload(t, 4, 1, piece_store.NewMemStore)
-			d.private = private
+			d.private = tc.private
+			d.session.DHT = tc.sessionDHT
 
 			local, remote := net.Pipe()
 			t.Cleanup(func() { _ = remote.Close() })
@@ -114,11 +126,10 @@ func TestPortMessageIgnoredWithoutBreakingPeerLoop(t *testing.T) {
 			t.Cleanup(p.Close)
 
 			require.NoError(t, remote.SetDeadline(time.Now().Add(5*time.Second)))
-			remoteH, err := proto.ReadHandshake(remote)
+			_, err := proto.ReadHandshake(remote)
 			require.NoError(t, err)
-			require.False(t, remoteH.DhtEnabled)
 
-			// Peer claims DHT support and sends a DHT Port message, then a normal Have.
+			// Peer sends a DHT Port message, then a normal Have.
 			require.NoError(t, proto.SendPort(remote, 51413))
 			require.NoError(t, proto.SendHave(remote, 2))
 
