@@ -32,6 +32,7 @@ func TestLuaConfigKeys(t *testing.T) {
 	want := []string{
 		"application.connection-speed",
 		"application.crypto",
+		"application.dht",
 		"application.download-dir",
 		"application.download-slots",
 		"application.fallocate",
@@ -334,4 +335,18 @@ func TestLoadLuaUnknownKeyListsSortedKeys(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "unknown config key")
 	assert.Contains(t, err.Error(), "application.connection-speed, application.crypto,")
+}
+
+func TestDHTConfigKey(t *testing.T) {
+	cfg, err := Load("", Overrides{})
+	require.NoError(t, err)
+	assert.True(t, cfg.App.DHT, "dht must default to enabled")
+
+	tomlCfg, err := Load(writeConfig(t, "config.toml", "[application]\ndht = false\n"), Overrides{})
+	require.NoError(t, err)
+	assert.False(t, tomlCfg.App.DHT)
+
+	luaCfg, err := Load(writeConfig(t, "config.lua", `neptune.set("application.dht", false)`), Overrides{})
+	require.NoError(t, err)
+	assert.False(t, luaCfg.App.DHT)
 }

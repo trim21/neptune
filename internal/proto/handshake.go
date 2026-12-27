@@ -24,7 +24,7 @@ var handshakePstrV1 = ro.S("\x13BitTorrent protocol")
 
 // https://www.bittorrent.org/beps/bep_0005.html
 // reserved_byte[7] & 0x01.
-var dhtEnabled = genReversedFlag(7, 0x01)
+var dhtFlag = genReversedFlag(7, 0x01)
 
 // https://www.bittorrent.org/beps/bep_0006.html
 // reserved_byte[7] & 0x04.
@@ -34,9 +34,6 @@ var fastExtensionEnabled = genReversedFlag(7, 0x04)
 // reserved_byte[5] & 0x10.
 var exchangeExtensionEnabled = genReversedFlag(5, 0x10)
 
-var privateHandshakeBytes = ro.B(binary.BigEndian.AppendUint64(nil, exchangeExtensionEnabled|fastExtensionEnabled))
-var publicHandshakeBytes = ro.B(binary.BigEndian.AppendUint64(nil, exchangeExtensionEnabled|fastExtensionEnabled|dhtEnabled))
-
 // SendHandshake = <pStrlen><pStr><reserved><info_hash><peer_id>
 // - pStrlen = length of pStr (1 byte)
 // - pStr = string identifier of the protocol: "BitTorrent protocol" (19 bytes)
@@ -44,19 +41,23 @@ var publicHandshakeBytes = ro.B(binary.BigEndian.AppendUint64(nil, exchangeExten
 // - info_hash = hash of the value of the 'info' key of the torrent file (20 bytes)
 // - peer_id = unique identifier of the Peer (20 bytes)
 //
+// The DHT reserved bit is set only for public torrents when dhtEnabled is true.
+//
 // Total length = payload length = 49 + len(pstr) = 68 bytes (for BitTorrent v1).
-func SendHandshake(conn io.Writer, infoHash, peerID [20]byte, private bool) error {
+func SendHandshake(conn io.Writer, infoHash, peerID [20]byte, private bool, dhtEnabled bool) error {
 	_, err := handshakePstrV1.WriteTo(conn)
 	if err != nil {
 		return err
 	}
 
-	if private {
-		_, err = privateHandshakeBytes.WriteTo(conn)
-	} else {
-		_, err = publicHandshakeBytes.WriteTo(conn)
+	flags := exchangeExtensionEnabled | fastExtensionEnabled
+	if !private && dhtEnabled {
+		flags |= dhtFlag
 	}
+	var reserved [8]byte
+	binary.BigEndian.PutUint64(reserved[:], flags)
 
+	_, err = conn.Write(reserved[:])
 	if err != nil {
 		return err
 	}
@@ -114,7 +115,7 @@ func ReadHandshake(conn io.Reader) (Handshake, error) {
 		h.ExchangeExtensions = true
 	}
 
-	if reversed&dhtEnabled != 0 {
+	if reversed&dhtFlag != 0 {
 		h.DhtEnabled = true
 	}
 

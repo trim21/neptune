@@ -34,6 +34,9 @@ func (c *Client) Shutdown() {
 	wg.Wait()
 
 	c.session.Cancel()
+	if c.session.DHT != nil {
+		c.session.DHT.Close()
+	}
 	c.session.IOContext.Close()
 	c.session.Store.Close()
 }

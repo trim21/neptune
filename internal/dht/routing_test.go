@@ -1,0 +1,159 @@
+// Copyright 2026 trim21 <trim21.me@gmail.com>
+// SPDX-License-Identifier: GPL-3.0-only
+
+package dht
+
+import (
+	"net/netip"
+	"slices"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func addrWithPort(i int) netip.AddrPort {
+	return netip.AddrPortFrom(netip.AddrFrom4([4]byte{10, 0, byte(i / 256), byte(i%256 + 1)}), uint16(10000+i))
+}
+
+func TestRoutingTableInsertAndNearest(t *testing.T) {
+	var self NodeID
+	rt := newRoutingTable(self)
+	now := time.Now()
+
+	target := testNodeID(0x33)
+	ids := []NodeID{
+		{0x80}, {0x40}, {0x20}, {0x10}, {0x08}, {0x04},
+		{0x02}, {0x01}, {0x00, 0x80}, {0x00, 0x40}, {0x00, 0x01}, {0x00, 0x20},
+	}
+	all := make([]nodeInfo, 0, len(ids))
+	for i, id := range ids {
+		n := nodeInfo{id: id, addr: addrWithPort(i + 1)}
+		rt.addNode(n, now)
+		all = append(all, n)
+	}
+	rt.addNode(nodeInfo{id: self, addr: addrWithPort(999)}, now) // self ignored
+
+	wantAll := slices.Clone(all)
+	slices.SortFunc(wantAll, func(a, b nodeInfo) int {
+		return compareNodeDistance(target, a.id, b.id)
+	})
+
+	got := rt.nearest(target, 8)
+	require.Len(t, got, 8)
+	assert.Equal(t, wantAll[:8], got)
+	assert.Equal(t, len(all), rt.count(), "each id must occupy a distinct bucket so none are evicted")
+
+	// Re-adding an existing ID updates its address without growing the table.
+	updated := nodeInfo{id: ids[0], addr: netip.MustParseAddrPort("192.0.2.99:7777")}
+	rt.addNode(updated, now.Add(time.Minute))
+	assert.Equal(t, len(all), rt.count())
+	got0 := rt.nearest(ids[0], 1)
+	require.Len(t, got0, 1)
+	assert.Equal(t, updated.addr, got0[0].addr)
+
+	// Distance helpers and bucket indices.
+	d := xorDistance(NodeID{0x00, 0x80}, NodeID{0x00, 0x01})
+	assert.Equal(t, byte(0x81), d[1])
+	assert.Equal(t, -1, bucketIndex(self, self))
+	for _, b := range []int{0, 1, 7, 8, 42, 158, 159} {
+		rnd := randomTargetForBucket(self, b)
+		assert.Equal(t, b, bucketIndex(self, rnd), "bucket %d target", b)
+	}
+}
+
+func TestRoutingTableCapacityAndEviction(t *testing.T) {
+	var self NodeID
+	rt := newRoutingTable(self)
+	t0 := time.Now()
+
+	// All IDs with top bit set share bucket 0.
+	for i := range kBucketSize {
+		id := NodeID{byte(0x80 + i)}
+		rt.addNode(nodeInfo{id: id, addr: addrWithPort(i + 1)}, t0)
+	}
+	assert.Equal(t, kBucketSize, rt.count())
+
+	extra := nodeInfo{id: NodeID{0x88}, addr: addrWithPort(100)}
+	rt.addNode(extra, t0.Add(time.Second))
+	assert.Equal(t, kBucketSize, rt.count(), "full bucket must not exceed k entries")
+	require.Len(t, rt.buckets[0].candidates, 1)
+
+	now := t0.Add(time.Minute)
+	pingList := rt.markForPing(now, 10*time.Minute, kBucketSize)
+	require.NotEmpty(t, pingList)
+
+	// First target fails ping -> evicted and replaced by the waiting candidate.
+	failed := pingList[0]
+	rt.pingResult(failed, false, now.Add(time.Second))
+	assert.Equal(t, kBucketSize, rt.count())
+
+	got := rt.nearest(extra.id, kBucketSize)
+	foundExtra := false
+	for _, n := range got {
+		assert.NotEqual(t, failed.addr, n.addr, "failed node must be evicted")
+		if n.id == extra.id {
+			foundExtra = true
+		}
+	}
+	assert.True(t, foundExtra, "candidate must be promoted into the bucket")
+	assert.Empty(t, rt.buckets[0].candidates)
+
+	// A confirmed ping refreshes lastSeen and clears ping-in-flight.
+	remaining := rt.markForPing(now.Add(2*time.Minute), time.Minute, 1)
+	require.NotEmpty(t, remaining)
+	refreshAt := now.Add(3 * time.Minute)
+	rt.pingResult(remaining[0], true, refreshAt)
+	assert.Equal(t, kBucketSize, rt.count())
+
+	rt.mu.Lock()
+	for i := range rt.buckets[0].entries {
+		e := &rt.buckets[0].entries[i]
+		if e.id == remaining[0].id {
+			assert.False(t, e.pinging)
+			assert.Equal(t, refreshAt, e.lastSeen)
+		}
+	}
+	rt.mu.Unlock()
+
+	// Without candidates, stale entries (older than staleAfter) are still pinged.
+	stalePings := rt.markForPing(now.Add(time.Hour), 10*time.Minute, kBucketSize)
+	assert.NotEmpty(t, stalePings)
+}
+
+func TestRoutingTableConcurrentAccess(t *testing.T) {
+	var self NodeID
+	rt := newRoutingTable(self)
+	now := time.Now()
+
+	var wg sync.WaitGroup
+	for g := range 8 {
+		wg.Add(1)
+		go func(g int) {
+			defer wg.Done()
+			for i := range 300 {
+				id := NodeID{byte(0x80 + ((g*7 + i) % 100))}
+				n := nodeInfo{id: id, addr: addrWithPort(g*1000 + i + 1)}
+				rt.addNode(n, now)
+				_ = rt.nearest(targetFor(i), kBucketSize)
+				_ = rt.count()
+				for _, t := range rt.markForPing(now.Add(time.Duration(i)*time.Second), time.Second, 8) {
+					rt.pingResult(t, i%2 == 0, now)
+				}
+			}
+		}(g)
+	}
+	wg.Wait()
+
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	for bi := range rt.buckets {
+		assert.LessOrEqual(t, len(rt.buckets[bi].entries), kBucketSize)
+	}
+}
+
+func targetFor(i int) NodeID {
+	return NodeID{byte(i * 13)}
+}

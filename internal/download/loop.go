@@ -113,6 +113,7 @@ func (d *Download) startBackground() {
 	d.log.Trace().Msg("start goroutine")
 
 	d.goBackground(d.connectLoop)
+	d.goBackground(d.dhtPeerLoop)
 	d.goBackground(d.backgroundResHandler)
 	d.goBackground(d.backgroundReqHandler)
 	d.startPeerIntake()

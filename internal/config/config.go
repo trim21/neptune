@@ -68,6 +68,7 @@ type Application struct {
 	NumWant                    uint16     `toml:"num-want"`
 	Fallocate                  bool       `toml:"fallocate"`
 	RecheckOnComplete          bool       `toml:"recheck-on-complete"`
+	DHT                        bool       `toml:"dht"`
 }
 
 type Config struct {
