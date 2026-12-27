@@ -67,7 +67,7 @@ func SendNoPayload(conn io.Writer, e Message) error {
 // SendIndexOnly event with index only payload.
 func SendIndexOnly(conn io.Writer, e Message, index uint32) error {
 	var b = make([]byte, 0, 9)
-	b = binary.BigEndian.AppendUint32(b, 1)
+	b = binary.BigEndian.AppendUint32(b, sizeByte+SizeUint32)
 	b = append(b, byte(e))
 	b = binary.BigEndian.AppendUint32(b, index)
 	_, err := conn.Write(b)
