@@ -34,6 +34,11 @@ func (c *Client) Shutdown() {
 	wg.Wait()
 
 	c.session.Cancel()
+	if c.listener != nil {
+		if err := c.listener.Close(); err != nil {
+			log.Error().Err(err).Msg("failed to close p2p listener")
+		}
+	}
 	if c.session.DHT != nil {
 		c.session.DHT.Close()
 	}

@@ -115,6 +115,7 @@ func (c *Client) startListen() error {
 
 	// add x/net/trace only in debug mode
 	l = conntrack.NewListener(l, conntrack.TrackWithTracing(), conntrack.TrackWithName("p2p"))
+	c.listener = l
 
 	go c.handleConn()
 	go c.acceptLoop(l)
