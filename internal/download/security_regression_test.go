@@ -7,11 +7,15 @@ package download
 
 import (
 	"io"
+	"net"
+	"net/netip"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"neptune/internal/dht"
 	"neptune/internal/piece_store"
 	"neptune/internal/proto"
 )
@@ -87,4 +91,51 @@ func TestSetErrorDoesNotPanicOnEOF(t *testing.T) {
 	require.NotEmpty(t, d.ErrorMsg())
 	require.Equal(t, Error, d.GetState())
 	assert.Contains(t, d.ErrorMsg(), "EOF")
+}
+
+// TestPortMessageDoesNotPanicOrClosePeerLoop is a regression test: a Port
+// message on a public torrent called AddPeer on a nil session.DHT and panicked
+// the process, while on a private torrent it returned from the peer's main read
+// loop and silently dropped the connection. Port must never terminate the peer
+// loop and must only be forwarded when a DHT instance exists on a public torrent.
+func TestPortMessageDoesNotPanicOrClosePeerLoop(t *testing.T) {
+	cases := []struct {
+		sessionDHT *dht.DHT
+		name       string
+		private    bool
+	}{
+		{private: false, name: "public without dht instance"},
+		{private: true, name: "private without dht instance"},
+		{sessionDHT: dht.Start(nil, 0), private: false, name: "public with dht instance"},
+		{sessionDHT: dht.Start(nil, 0), private: true, name: "private with dht instance"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			d := newTestDownload(t, 4, 1, piece_store.NewMemStore)
+			d.private = tc.private
+			d.session.DHT = tc.sessionDHT
+
+			local, remote := net.Pipe()
+			t.Cleanup(func() { _ = remote.Close() })
+			require.True(t, d.session.ConnSem.TryAcquire(1))
+			d.session.ConnCount.Add(1)
+
+			h := proto.Handshake{InfoHash: d.info.Hash, DhtEnabled: true}
+			p := NewIncomingPeer(local, d, netip.MustParseAddrPort("10.0.0.2:6881"), h, false)
+			t.Cleanup(p.Close)
+
+			require.NoError(t, remote.SetDeadline(time.Now().Add(5*time.Second)))
+			_, err := proto.ReadHandshake(remote)
+			require.NoError(t, err)
+
+			// Peer sends a DHT Port message, then a normal Have.
+			require.NoError(t, proto.SendPort(remote, 51413))
+			require.NoError(t, proto.SendHave(remote, 2))
+
+			require.Eventually(t, func() bool {
+				return p.PeerBitmap().Contains(2)
+			}, 2*time.Second, 5*time.Millisecond, "peer loop must keep processing messages after Port")
+		})
+	}
 }
