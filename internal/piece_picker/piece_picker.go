@@ -302,16 +302,10 @@ func NewPiecePicker(
 	numPieces := info.NumPieces
 	blocksPerPiece := uint32((info.PieceLength + meta.DefaultBlockSize - 1) / meta.DefaultBlockSize)
 
-	// Total blocks across all pieces; we start with everything free.
-	fullPieceBlocks := int(blocksPerPiece) * (int(numPieces) - 1)
-	lastPieceBlocks := int((info.LastPieceSize + meta.DefaultBlockSize - 1) / meta.DefaultBlockSize)
-	freeBlocks := fullPieceBlocks + lastPieceBlocks
-
 	pp := &PiecePicker{
 		info:              info,
 		numPieces:         numPieces,
 		blocksPerPiece:    blocksPerPiece,
-		freeBlocks:        freeBlocks,
 		blockSize:         meta.DefaultBlockSize,
 		availability:      make([]uint16, numPieces),
 		piecePriorities:   make([]uint32, numPieces),
@@ -337,8 +331,23 @@ func NewPiecePicker(
 		pp.piecePriorities[i] = 1 * priorityFactor // initial priority = (0+1)*3
 	}
 
-	// initialize block info array: set piece_index for each block
-	// (for debugging only — removed in production build)
+	// Initialize block states from missingBm: missing pieces start free, while
+	// non-missing pieces are already completed/unwanted and must not be picked.
+	freeBlocks := 0
+	for pi := range numPieces {
+		idx := pp.blockInfoIdx(pi)
+		nb := pp.numBlocksInPiece(pi)
+		if missingBm.Contains(pi) {
+			freeBlocks += int(nb)
+			continue
+		}
+		for i := range int(nb) {
+			pp.blockInfos.set(idx+i, blockStateResponded)
+		}
+		pp.respondedBlocks[pi] = nb
+		pp.numCompletedPieces++
+	}
+	pp.freeBlocks = freeBlocks
 
 	return pp
 }

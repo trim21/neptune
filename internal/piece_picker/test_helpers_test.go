@@ -46,6 +46,24 @@ func newTestPickerWithState(numPieces, blocksPerPiece uint32) (*PiecePicker, *at
 	), state
 }
 
+func newTestPickerWithMissing(numPieces, blocksPerPiece uint32, missing ...uint32) *PiecePicker {
+	info := testInfo(numPieces, blocksPerPiece)
+	missingBm := bm.NewLockFreeBitmap(info.NumPieces)
+	for _, pi := range missing {
+		missingBm.Set(pi)
+	}
+	chunkDoneBm := bm.New(info.NumPieces * blocksPerPiece)
+	state := atomic.NewUint32(1)
+
+	return NewPiecePicker(
+		info,
+		missingBm,
+		chunkDoneBm,
+		new(atomic.Uint32),
+		NewRequestGate(state, 1),
+	)
+}
+
 type pickerTestPeer struct {
 	pp    *PiecePicker
 	owned map[uint64]BlockClaim

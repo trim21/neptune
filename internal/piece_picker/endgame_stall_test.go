@@ -54,3 +54,66 @@ func TestEndgameNoFreeBlocks(t *testing.T) {
 		}
 	}
 }
+
+// TestEndgameAfterResumeWithCompletedPieces verifies that a picker built for a
+// partially completed download only counts missing pieces as free, so endgame
+// activates once all missing blocks have live claims.
+func TestEndgameAfterResumeWithCompletedPieces(t *testing.T) {
+	pp := newTestPickerWithMissing(2, 4, 1) // piece 0 completed, piece 1 missing
+	if got := pp.DebugStats().FreeBlocks; got != 4 {
+		t.Fatalf("initial free blocks = %d, want 4", got)
+	}
+
+	bitfield := bm.NewLockFreeBitmap(pp.info.NumPieces)
+	bitfield.Fill()
+	peer := newPickerTestPeer(t, pp, 1)
+	claims := peer.pickPiece(1, 4)
+	if len(claims) != 4 {
+		t.Fatalf("claimed %d blocks for missing piece, want 4", len(claims))
+	}
+
+	result := pp.PickPieces(bitfield, false, nil, bm.NewLockFreeBitmap(pp.info.NumPieces), 1, 0, nil, false, 2, PickResult{})
+	if len(result.BusyBlocks) == 0 {
+		t.Fatal("resumed picker did not enter endgame after all missing blocks were claimed")
+	}
+	for _, bb := range result.BusyBlocks {
+		if bb.PieceIndex != 1 {
+			t.Fatalf("unexpected busy block %+v from completed piece", bb)
+		}
+	}
+
+	duplicate := pp.PickAndClaim(nil, PickRequest{
+		Bitfield:      bitfield,
+		BlockedPieces: bm.NewLockFreeBitmap(pp.info.NumPieces),
+		PeerID:        2,
+		NumBlocks:     1,
+	})
+	if len(duplicate) != 1 {
+		t.Fatalf("endgame peer claimed %d blocks, want 1 duplicate claim", len(duplicate))
+	}
+	if !pp.ReleaseClaim(duplicate[0]) {
+		t.Fatal("failed to release duplicate claim")
+	}
+}
+
+// TestNewPickerAllMissingStartsNonEndgame verifies that a picker without
+// completed pieces still treats every missing block as free.
+func TestNewPickerAllMissingStartsNonEndgame(t *testing.T) {
+	pp := newTestPicker(2, 4)
+	if got := pp.DebugStats().FreeBlocks; got != 8 {
+		t.Fatalf("initial free blocks = %d, want 8", got)
+	}
+
+	bitfield := bm.NewLockFreeBitmap(pp.info.NumPieces)
+	bitfield.Fill()
+	peer := newPickerTestPeer(t, pp, 1)
+	claims := peer.pickPiece(0, 4)
+	if len(claims) != 4 {
+		t.Fatalf("claimed %d blocks for piece 0, want 4", len(claims))
+	}
+
+	result := pp.PickPieces(bitfield, false, nil, bm.NewLockFreeBitmap(pp.info.NumPieces), 4, 0, nil, false, 2, PickResult{})
+	if len(result.FreeBlocks) != 4 || len(result.BusyBlocks) != 0 {
+		t.Fatalf("free=%d busy=%d, want 4 free blocks from piece 1 and no endgame busy blocks", len(result.FreeBlocks), len(result.BusyBlocks))
+	}
+}
